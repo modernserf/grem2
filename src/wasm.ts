@@ -1,0 +1,265 @@
+export type Bytes = number[];
+
+export function stringToBytes(s: string): Bytes {
+    const bytes = new TextEncoder().encode(s)
+    return Array.from(bytes)
+}
+
+export function magic(): Bytes {
+    return stringToBytes('\0asm')
+}
+
+export function version(): Bytes {
+    return [0x01, 0x00, 0x00, 0x00]
+}
+
+export const CONTINUATION_BIT = 0b10000000;
+export const SEVEN_BIT_MASK_BIG_INT = 0b01111111n;
+
+export function leb128(v: number): Bytes {
+    let val = BigInt(v);
+    let more = true;
+    const r = [];
+
+    while (more) {
+        const b = Number(val & SEVEN_BIT_MASK_BIG_INT);
+        val = val >> 7n;
+        more = val !== 0n;
+        if (more) {
+            r.push(b | CONTINUATION_BIT);
+        } else {
+            r.push(b);
+        }
+    }
+
+    return r;
+}
+
+export const MIN_U32 = 0;
+export const MAX_U32 = 2 ** 32 - 1;
+
+export function u32(v: number): Bytes {
+    if (v < MIN_U32 || v > MAX_U32) {
+        throw Error(`Value out of range for u32: ${v}`);
+    }
+
+    return leb128(v);
+}
+
+export function sleb128(v: number): Bytes {
+    let val = BigInt(v);
+    let more = true;
+    const r = [];
+
+    while (more) {
+        const b = Number(val & SEVEN_BIT_MASK_BIG_INT);
+        const signBitSet = !!(b & 0x40);
+
+        val = val >> 7n;
+
+        if ((val === 0n && !signBitSet) || (val === -1n && signBitSet)) {
+            more = false;
+            r.push(b);
+        } else {
+            r.push(b | CONTINUATION_BIT);
+        }
+    }
+
+    return r;
+}
+
+export const MIN_I32 = -(2 ** 32 / 2);
+export const MAX_I32 = 2 ** 32 / 2 - 1;
+export const I32_NEG_OFFSET = 2 ** 32;
+
+export function i32(v: number): Bytes {
+    if (v < MIN_I32 || v > MAX_U32) {
+        throw Error(`Value out of range for i32: ${v}`);
+    }
+
+    if (v > MAX_I32) {
+        return sleb128(v - I32_NEG_OFFSET);
+    }
+
+    return sleb128(v);
+}
+
+export function section(id: number, contents: Bytes): Bytes {
+    const sizeInBytes = contents.length
+    return [id, ...u32(sizeInBytes), ...contents]
+}
+
+export function vec(elements: Bytes | Bytes[]): Bytes {
+    return [...u32(elements.length), ...elements.flat(Infinity) as Bytes]
+}
+
+export const SECTION_ID_TYPE = 1
+
+export function functype(paramTypes: Bytes, resultTypes: Bytes): Bytes {
+    return [0x60, ...vec(paramTypes), ...vec(resultTypes)]
+}
+
+export function typesec(functypes: Bytes[]): Bytes {
+    return section(SECTION_ID_TYPE, vec(functypes))
+}
+
+export const SECTION_ID_IMPORT = 2;
+
+export function import_(mod: string, nm: string, d: Bytes): Bytes {
+    return [...name(mod), ...name(nm), ...d];
+}
+
+export function importsec(ims: Bytes[]): Bytes {
+    return section(SECTION_ID_IMPORT, vec(ims));
+}
+
+export const importdesc = {
+    func(x: number) {
+        return [0x00, ...typeidx(x)];
+    },
+};
+
+export const SECTION_ID_FUNCTION = 3
+
+export const typeidx = (x: number) => u32(x)
+
+export function funcsec(typeidxs: Bytes[]): Bytes {
+    return section(SECTION_ID_FUNCTION, vec(typeidxs))
+}
+
+export const SECTION_ID_MEMORY = 5;
+
+export function memsec(mems: Bytes[]): Bytes {
+    return section(SECTION_ID_MEMORY, vec(mems));
+}
+
+export function mem(memtype: Bytes): Bytes {
+    return memtype;
+}
+
+export function memtype(limits: Bytes): Bytes {
+    return limits;
+}
+
+export const memidx = u32;
+
+// align:u32, offset:u32
+export function memarg(align: number, offset: number): Bytes {
+    return [...u32(align), ...u32(offset)];
+}
+
+export const limits = {
+    // n:u32
+    min(n: number): Bytes {
+        return [0x00, ...u32(n)];
+    },
+    // n:u32, m:u32
+    minmax(n: number, m: number): Bytes {
+        return [0x01, ...u32(n), ...u32(m)];
+    },
+};
+
+export const SECTION_ID_EXPORT = 7
+
+export function name(s: string): Bytes {
+    return vec(stringToBytes(s))
+}
+
+export function export_(nm: string, exportdesc: Bytes): Bytes {
+    return [...name(nm), ...exportdesc]
+}
+
+export function exportsec(exports: Bytes[]): Bytes {
+    return section(SECTION_ID_EXPORT, vec(exports))
+}
+
+export const funcidx = (x: number) => u32(x)
+
+export const exportdesc = {
+    func(idx: number): Bytes {
+        return [0x00, ...funcidx(idx)]
+    },
+    mem(idx: number): Bytes {
+        return [0x02, ...memidx(idx)]
+    }
+}
+
+export const SECTION_ID_CODE = 10
+
+export function code(func: Bytes): Bytes {
+    const sizeInBytes = func.length
+    return [...u32(sizeInBytes), ...func]
+}
+
+export function func(locals: Bytes[], body: Bytes): Bytes {
+    return [...vec(locals), ...body]
+}
+
+export function codesec(codes: Bytes[]): Bytes {
+    return section(SECTION_ID_CODE, vec(codes))
+}
+
+export function locals(n: number, type: number): Bytes {
+    return [...u32(n), type]
+}
+
+export const localidx = (x: number) => u32(x);
+
+const SECTION_ID_DATA = 11;
+
+// x:memidx  e:expr  bs:vec(byte)
+export function data(x: Bytes, e: Bytes, bs: Bytes): Bytes {
+  return [...x, ...e, ...vec(bs)];
+}
+
+export function datasec(segs: Bytes[]): Bytes {
+  return section(SECTION_ID_DATA, vec(segs));
+}
+
+export function int32ToBytes(v: number): Bytes {
+  return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
+}
+
+export function stringLiteralBytes(str: string): Bytes {
+  const bytes = int32ToBytes(str.length);
+  for (let i = 0; i < str.length; i++) {
+    bytes.push(...int32ToBytes(str.charCodeAt(i)));
+  }
+  if (bytes.length !== (str.length + 1) * 4) throw new Error('oops');
+  return bytes;
+}
+
+
+export function module(sections: Bytes[]): Bytes {
+    return [...magic(), ...version(), ...sections.flat()]
+}
+
+export const labelidx = u32;
+
+export const instr = {
+    unreachable: 0x00, block: 0x02, loop: 0x03, if: 0x04, else: 0x05,
+    end: 0x0b, br: 0x0c, br_if: 0x0d,
+    call: 0x10,
+    drop: 0x1a,
+    memory: { size: 0x3f, grow: 0x40 },
+    i32: {
+        load: 0x28, store: 0x36,
+        const: 0x41, eq_z: 0x45, eq: 0x46, ne: 0x47,
+        lt_s: 0x48, lt_u: 0x49, gt_s: 0x4a, gt_u: 0x4b, le_s: 0x4c, le_u: 0x4d, ge_s: 0x4e, ge_u: 0x4f,
+        add: 0x6a, sub: 0x6b, mul: 0x6c, div_s: 0x6d,
+        and: 0x71, or: 0x72,
+    },
+    i64: { 'const': 0x42 },
+    f32: { 'const': 0x43 },
+    f64: { 'const': 0x44 },
+    local: { get: 0x20, set: 0x21, tee: 0x22 },
+}
+
+export const valtype = {
+    i32: 0x7f,
+    i64: 0x7e,
+    f32: 0x7d,
+    f64: 0x7c,
+};
+
+export const blocktype = { empty: 0x40, ...valtype };

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "assert/strict";
-import { Lexer, Parser } from './parse.ts';
+import { Lexer, Parser, parse } from './parse.ts';
 
 test("smoke test", () => {
     assert(true);
@@ -12,7 +12,7 @@ test("lexer", () => {
 
     assert.deepEqual(Lexer.lex(`
         123 // a commment
-    `), [{ tag: 'indent' }, { tag: 'number', value: 123 }, { tag: 'dedent' }, { tag: 'eof' }], "indented number")
+    `), [{ tag: 'number', value: 123 }, { tag: 'eof' }], "indented number")
 
 
     assert.deepEqual(Lexer.lex(`
@@ -22,26 +22,12 @@ test("lexer", () => {
             789
         1011
     `), [
-        { tag: 'indent' },
         { tag: 'number', value: 123 },
-        { tag: 'indent' },
         { tag: 'number', value: 456 },
-        { tag: 'newline' },
         { tag: 'number', value: 789 },
-        { tag: 'dedent' },
         { tag: 'number', value: 1011 },
-        { tag: 'dedent' },
         { tag: 'eof' },
     ], "indented number")
-
-    assert.throws(() => {
-        Lexer.lex(`
-        123
-            456
-            789
-          1011
-    `)
-    })
 })
 
 test("parseExpr", () => {
@@ -76,6 +62,10 @@ test("parseBlock", () => {
         return block
     }
 
+    assert.deepEqual(parse(`123`), [
+        { tag: 'expr', expr: { tag: 'number', value: 123 } }
+    ], "expr one line")
+
     assert.deepEqual(parse(`
         123
     `), [
@@ -99,3 +89,22 @@ test("parseBlock", () => {
         { tag: 'expr', expr: { tag: 'call', target: { tag: 'identifier', value: 'y' }, selector: "foo:", args: [{ tag: 'identifier', value: 'x' }] } }
     ], "multi lines")
 })
+
+test('parseModule', () => {
+    assert.deepEqual(parse(`
+        module main:
+
+        on {foo}:
+            123{bar}
+    `), {tag: "module", name: {tag: 'identifier', value: 'main'}, body:[
+        {
+            tag: 'on', returnType: null, selector: "foo", params: [], body: [
+                {
+                    tag: 'expr', expr: {
+                        tag: 'call', target: { tag: 'number', value: 123 }, selector: 'bar', args: []
+                    }
+                }
+            ]
+        }
+    ]})
+});
