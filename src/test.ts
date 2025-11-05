@@ -1,0 +1,3 @@
+import test from "node:test";
+import assert from "assert/strict";
+import './parse_test.ts';
