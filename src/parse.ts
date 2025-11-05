@@ -9,15 +9,16 @@ type Token = TokenInfo & (
     | { tag: 'string', value: string }
     | { tag: 'identifier', value: string }
     | { tag: 'keyword', value: string }
+    | { tag: 'punctuation', value: string }
     | { tag: 'error', error: string }
 )
-const keywords = new Set([
-    "on"
-])
+type TokenOf<T extends Token["tag"]> = Token & { tag: T }
+
+const keywords = new Set(["let"])
 
 export class Lexer {
     indents: number[] = [0];
-    re = /(?<whitespace>[ ]+)|(?<comment>\/\/[^\n]*)|(?<newline>\n)|(?<number>-?\d+(\.\d+)?)|"(?<string>(\\"|[^"])*)"|(?<identifier>[a-zA-Z][a-zA-Z_0-9]*)|_(?<identUnderscore>(\\_|[^_])*)_|(?<operator>[-~!@$%^&*+|<>.,/=]+)|(?<punctuation>:=|[\[\]\(\)\{\}:;?])(?<error>(.))/y;
+    re = /(?<whitespace>[ ]+)|(?<comment>\/\/[^\n]*)|(?<newline>\n)|(?<number>-?\d+(\.\d+)?)|"(?<string>(\\"|[^"])*)"|(?<identifier>[a-zA-Z][a-zA-Z_0-9]*)|_(?<identUnderscore>(\\_|[^_\n])*)_|(?<operator>[-~!@$%^&*+|<>.,/=]+)|(?<punctuation>:=|[\[\]\(\)\{\}:;?])|(?<error>(.))/y;
     str: string;
     lastError = '';
     static lex(str: string) {
@@ -69,8 +70,10 @@ export class Lexer {
             }
         } else if (res.identUnderscore) {
             yield { tag: 'identifier', value: res.identUnderscore }
-        } else if (res.operator || res.punctuation) {
-            yield { tag: 'keyword', value: res.operator || res.punctuation }
+        } else if (res.operator) {
+            yield { tag: 'keyword', value: res.operator }
+        } else if (res.punctuation) {
+            yield { tag: 'punctuation', value: res.punctuation }
         }
     }
     //  figure out if this is indent / dedent / newline
@@ -123,8 +126,176 @@ export class Lexer {
         }
     }
 }
+type Stmt = 
+    | {tag: 'expr', expr: Expr}
+    | {tag: 'let', binding: Expr, expr: Expr }
 
+type Expr =
+    | { tag: 'number', value: number }
+    | { tag: 'string', value: string }
+    | { tag: 'identifier', value: string }
+    | { tag: 'call', target: Expr, selector: string, args: Expr[] }
 
-type Program = void
+export class Parser {
+    private tokens: Token[];
+    private index: number;
+    constructor(tokens: Token[], index = 0) {
+        this.tokens = tokens;
+        this.index = index;
+    }
+    next(): Token {
+        return this.tokens[this.index] ?? { tag: 'eof' }
+    }
+    advance() {
+        this.index++;
+    }
+    expected(message: string) {
+        throw new Error(`expected ${message}, got ${JSON.stringify(this.next())}`)
+    }
+    tok<T extends Token["tag"]>(tag: T, test?: (t: TokenOf<T>) => boolean): TokenOf<T> | null {
+        const tok = this.next();
+        if (tok.tag !== tag) return null;
+        if (test && !test(tok as TokenOf<T>)) return null;
+        this.advance();
+        return tok as TokenOf<T>
+    }
+    kw(match: string) {
+        return this.tok('keyword', (t) => t.value === match)
+            ?? this.tok('punctuation', (t) => t.value === match);
+    }
+    kwExn(match: string) {
+        this.kw(match) ?? this.expected(match);
+    }
+    nl(): Token | null {
+        return this.tok('newline')
+    }
+    nlExn() {
+        this.tok('newline') ?? this.expected("newline")!
+    }
+    endExn() {
+        this.tok('eof') ?? this.expected('end of input');
+    }
+    parenExpr(): Expr | null {
+        if (!this.kw("(")) return null
+        const expr = this.exprExn()
+        this.kwExn(")")
+        return expr
+    }
+    numExpr(): Expr | null {
+        const tok = this.tok('number')
+        if (!tok) return null
+        return { tag: 'number', value: tok.value }
+    }
+    stringExpr(): Expr | null {
+        const tok = this.tok('string')
+        if (!tok) return null
+        return { tag: 'string', value: tok.value }
+    }
+    identifierExpr(): Expr | null {
+        const tok = this.tok('identifier')
+        if (!tok) return null
+        return { tag: 'identifier', value: tok.value }
+    }
+    baseExpr(): Expr | null {
+        return this.parenExpr()
+            ?? this.numExpr()
+            ?? this.stringExpr()
+            ?? this.identifierExpr()
+            ?? null
+    }
+    selectorPart(): string {
+        const parts = []
+        while (true) {
+            const part = this.tok('identifier')?.value
+                ?? this.tok('keyword')?.value
+                ?? this.tok('number')?.value.toString();
+            if (part === undefined) break
+            parts.push(part)
+        }
+        return parts.join(' ')
+    }
+    callBody<T>(parseItem: () => T): { selector: string, items: T[] } | null {
+        if (!this.kw("{")) return null
+        const selectorParts = [this.selectorPart()]
+        const items: T[] = []
 
-export function parse(str: string): Program { } 
+        while (!this.kw("}")) {
+            selectorParts.push(this.selectorPart());
+            if (!this.kw(":")) {
+                if (items.length) this.expected(":")
+                break
+            }
+            selectorParts.push(":")
+            items.push(parseItem())
+        }
+        return { selector: selectorParts.join(''), items }
+    }
+    callExpr(): Expr | null {
+        let left = this.baseExpr()
+        if (!left) return null
+        while (true) {
+            const call = this.callBody(() => this.exprExn());
+            if (!call) break
+            left = { tag: 'call', target: left, selector: call.selector, args: call.items }
+        }
+        return left
+    }
+    binaryOps = new Set(["+", "-", "*", "/", "==", "!=", "<", ">", "<=", ">=", "&&", "||"]);
+    binaryOp(): string | null {
+        const op = this.tok('keyword', (tok) => this.binaryOps.has(tok.value))
+        if (!op) return null
+        return op.value
+    }  
+    opExpr(): Expr | null {
+        let left = this.callExpr()
+        if (!left) return null
+        while (true) {
+            const op = this.binaryOp()
+            if (!op) break
+            const right = this.callExpr() ?? this.expected("call expr")!;
+            left = {tag: 'call', target: left, selector: `${op}:`, args: [right]}
+        }
+        return left
+    }
+    expr(): Expr | null {
+        return this.opExpr();
+    }
+    exprExn(): Expr {
+        return this.expr() ?? this.expected("expr")!;
+    }
+    exprStmt(): Stmt | null {
+        const expr = this.expr()
+        if (!expr) return null
+        return {tag: 'expr', expr}
+    }
+    letStmt(): Stmt | null {
+        if (!this.kw("let"))return null
+        const binding = this.exprExn();
+        this.kwExn(":=")
+        const expr = this.exprExn();
+        return {tag: 'let', binding, expr}
+    }
+    stmt(): Stmt | null {
+        return this.letStmt()
+            ?? this.exprStmt();
+    }
+    stmtExn(): Stmt {
+        return this.stmt() ?? this.expected("stmt")!
+    }
+    blockBody(): Stmt[] {
+        const stmt = this.stmt();
+        if (!stmt) return []
+        const stmts = [stmt]
+        while (this.nl()) {
+            stmts.push(this.stmtExn())
+        }
+        return stmts;
+    }
+    block(): Stmt[] {
+        this.tok('indent') ?? this.expected('indent')!;
+        const block = this.blockBody();
+        this.tok('dedent') ?? this.expected('dedent')!;
+        return block
+    }
+}
+
