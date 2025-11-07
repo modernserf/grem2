@@ -209,24 +209,24 @@ const SECTION_ID_DATA = 11;
 
 // x:memidx  e:expr  bs:vec(byte)
 export function data(x: Bytes, e: Bytes, bs: Bytes): Bytes {
-  return [...x, ...e, ...vec(bs)];
+    return [...x, ...e, ...vec(bs)];
 }
 
 export function datasec(segs: Bytes[]): Bytes {
-  return section(SECTION_ID_DATA, vec(segs));
+    return section(SECTION_ID_DATA, vec(segs));
 }
 
 export function int32ToBytes(v: number): Bytes {
-  return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
+    return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff];
 }
 
 export function stringLiteralBytes(str: string): Bytes {
-  const bytes = int32ToBytes(str.length);
-  for (let i = 0; i < str.length; i++) {
-    bytes.push(...int32ToBytes(str.charCodeAt(i)));
-  }
-  if (bytes.length !== (str.length + 1) * 4) throw new Error('oops');
-  return bytes;
+    const bytes = int32ToBytes(str.length);
+    for (let i = 0; i < str.length; i++) {
+        bytes.push(...int32ToBytes(str.charCodeAt(i)));
+    }
+    if (bytes.length !== (str.length + 1) * 4) throw new Error('oops');
+    return bytes;
 }
 
 

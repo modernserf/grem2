@@ -44,13 +44,14 @@ type ScopeInfo =
 type PrimitiveOp =
     | { returnType: TypeInfo, paramTypes: TypeInfo[], bytes: Bytes }
 
-type IRExpr = { type: TypeInfo, bytes: Bytes } & (
+type IRExpr = { type: TypeInfo } & (
+    | { tag: 'boolean', value: boolean }
     | { tag: 'number', value: number }
     | { tag: 'identifier', info: ScopeInfo }
     | { tag: 'call', args: IRExpr[], handler: HandlerInfo }
-    | { tag: 'op', args: IRExpr[], op: PrimitiveOp }
+    | { tag: 'op', target: IRExpr, args: IRExpr[], op: PrimitiveOp }
 )
-type IRStmt = { bytes: Bytes, returnType: TypeInfo } & (
+type IRStmt = { returnType: TypeInfo } & (
     | { tag: 'let', info: ScopeInfo, expr: IRExpr }
     | { tag: 'expr', expr: IRExpr }
 )
@@ -63,10 +64,25 @@ function initTypes(): Record<string, TypeInfo> {
     const types: Record<string, TypeInfo> = {
         void: { name: 'void', ops: {}, rep: { tag: 'void' } },
         int: { name: 'int', ops: {}, rep: { tag: 'valtype', valtype: valtype.i32 } },
+        bool: { name: 'bool', ops: {}, rep: { tag: 'valtype', valtype: valtype.i32 } },
     };
     types.int.ops = {
-        "+:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.add] }
+        "+:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.add] },
+        "-:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.sub] },
+        "*:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.mul] },
+        "/:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.div_s] },
+        "==:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.eq] },
+        "!=:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.ne] },
+        "<:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.lt_s] },
+        "<=:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.le_s] },
+        ">:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.gt_s] },
+        ">=:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.ge_s] },
     }
+    types.bool.ops = {
+        "!": { returnType: types.bool, paramTypes: [], bytes: [instr.i32.eq_z] },
+        "&&:": { returnType: types.bool, paramTypes: [types.bool], bytes: [instr.i32.and] },
+        "||:": { returnType: types.bool, paramTypes: [types.bool], bytes: [instr.i32.or] },
+    };
     return types
 }
 
@@ -148,27 +164,34 @@ export class HandlerCompiler {
     handler(params: Param[], body: Stmt[]): IRDecl {
         this.params(params);
         const last = body.pop();
-        const bytes: Bytes[] = []
         const stmts = []
+        // first pass: get vars, typecheck
         for (const stmt of body) {
             const res = this.stmt(stmt);
             stmts.push(res);
-            bytes.push(res.bytes)
-            if (res.returnType.rep.tag === 'valtype') {
-                bytes.push([instr.drop])
-            }
         }
+        let lastStmt: IRStmt | null = null;
         if (last) {
-            const res = this.stmt(last);
-            checkTypes(this.info.returnType, res.returnType);
-            bytes.push(res.bytes)
+            lastStmt = this.stmt(last);
+            checkTypes(this.info.returnType, lastStmt.returnType);
         } else {
             checkTypes(this.info.returnType, this.module.types.void);
         }
+
+        const bytes: Bytes[] = [];
+        // second pass: bytes
+        for (const stmt of stmts) {
+            bytes.push(this.compileStmt(stmt))
+            if (stmt.returnType.rep.tag === 'valtype') {
+                bytes.push([instr.drop])
+            }
+        }
+        if (lastStmt) bytes.push(this.compileStmt(lastStmt))
         const codeBytes = code(func(
             this.localsAlloc(),
             [...bytes.flat(), instr.end]
         ))
+
         return { tag: 'on', handler: this.info, code: codeBytes, body: stmts }
     }
     binding(expr: Expr): string {
@@ -208,7 +231,7 @@ export class HandlerCompiler {
                 return this.letStmt(stmt.binding, stmt.expr)
             case 'expr': {
                 const expr = this.expr(stmt.expr)
-                return { tag: 'expr', returnType: expr.type, bytes: expr.bytes, expr }
+                return { tag: 'expr', returnType: expr.type, expr }
             }
         }
     }
@@ -216,31 +239,35 @@ export class HandlerCompiler {
         const name = this.binding(binding);
         const irExpr = this.expr(expr);
         const info = this.addVar(name, irExpr.type, 'local')
-        const bytes = [
-            ...irExpr.bytes,
-            instr.local.set,
-            ...localidx(info.localIndex)
-        ]
-        return { tag: 'let', returnType: this.module.types.void, bytes, info, expr: irExpr }
+        return { tag: 'let', returnType: this.module.types.void, info, expr: irExpr }
+    }
+    compileStmt(stmt: IRStmt): Bytes {
+        switch (stmt.tag) {
+            case 'let':
+                return [
+                    ...this.compileExpr(stmt.expr),
+                    instr.local.set,
+                    ...localidx(stmt.info.localIndex)
+                ]
+            case 'expr':
+                return this.compileExpr(stmt.expr)
+        }
     }
     expr(expr: Expr): IRExpr {
         switch (expr.tag) {
+            case 'boolean':
+                return { tag: 'boolean', value: expr.value, type: this.module.types.bool }
             case 'number':
-                return this.numberExpr(expr.value)
-            case 'identifier':
-                return this.identExpr(expr.value);
-            case 'call':
-                return this.callExpr(expr.target, expr.selector, expr.args);
+                return { tag: 'number', value: expr.value, type: this.module.types.int }
             case 'string':
                 throw new Error('not implemented')
+            case 'identifier': {
+                const info = this.getVar(expr.value) ?? unknownVar(expr.value)!;
+                return { tag: 'identifier', info, type: info.type }
+            }
+            case 'call':
+                return this.callExpr(expr.target, expr.selector, expr.args);
         }
-    }
-    numberExpr(value: number): IRExpr {
-        return { tag: 'number', value, type: this.module.types.int, bytes: [instr.i32.const, ...i32(value)] }
-    }
-    identExpr(name: string): IRExpr {
-        const info = this.getVar(name) ?? unknownVar(name)!;
-        return { tag: 'identifier', info, type: info.type, bytes: [instr.local.get, ...localidx(info.localIndex)] }
     }
     callArgs(paramTypes: TypeInfo[], args: Expr[]): IRExpr[] {
         const argsIR = []
@@ -252,32 +279,43 @@ export class HandlerCompiler {
         }
         return argsIR
     }
+    moduleTarget(target: Expr): ModuleInfo | null {
+        if (target.tag === 'identifier') return this.module.getModule(target.value);
+        return null
+    }
     callExpr(target: Expr, selector: string, args: Expr[]): IRExpr {
         const mod = this.moduleTarget(target);
         if (mod) {
             const handler = mod.handlers.get(selector) ?? unknownHandler(selector)!;
             const argsIR = this.callArgs(handler.paramTypes, args);
-            const bytes = [
-                ...argsIR.flatMap(arg => arg.bytes),
-                instr.call,
-                ...funcidx(handler.funcIndex)
-            ]
-            return { tag: 'call', type: handler.returnType, handler, args: argsIR, bytes }
+            return { tag: 'call', type: handler.returnType, handler, args: argsIR }
         }
 
         const targetIR = this.expr(target);
         const op = targetIR.type.ops[selector] ?? unknownHandler(selector)!;
         const argsIR = this.callArgs(op.paramTypes, args);
-        const bytes = [
-            ...targetIR.bytes,
-            ...argsIR.flatMap(arg => arg.bytes),
-            ...op.bytes,
-        ]
-        return { tag: 'op', type: op.returnType, op, args: argsIR, bytes }
+        return { tag: 'op', type: op.returnType, op, target: targetIR, args: argsIR }
     }
-    moduleTarget(target: Expr): ModuleInfo | null {
-        if (target.tag === 'identifier') return this.module.getModule(target.value);
-        return null
+    compileExpr(expr: IRExpr): Bytes {
+        switch (expr.tag) {
+            case 'boolean':
+                return [instr.i32.const, ...i32(expr.value ? 1 : 0)]
+            case 'number':
+                return [instr.i32.const, ...i32(expr.value)];
+            case 'identifier':
+                return [instr.local.get, ...localidx(expr.info.localIndex)]
+            case 'call':
+                return [
+                    ...expr.args.flatMap(arg => this.compileExpr(arg)),
+                    instr.call,
+                    ...funcidx(expr.handler.funcIndex)
+                ]
+            case 'op':
+                return [
+                    ...this.compileExpr(expr.target),
+                    ...expr.args.flatMap(arg => this.compileExpr(arg)),
+                    ...expr.op.bytes,
+                ]
+        }
     }
-
 }

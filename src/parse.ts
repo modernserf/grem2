@@ -11,7 +11,7 @@ type Token = TokenInfo & (
 )
 type TokenOf<T extends Token["tag"]> = Token & { tag: T }
 
-const keywords = new Set(["let", "module", "on"])
+const keywords = new Set(["let", "module", "on", "true", "false"])
 
 export class Lexer {
     indents: number[] = [0];
@@ -84,6 +84,7 @@ export type Stmt =
 export type Expr =
     | { tag: 'number', value: number }
     | { tag: 'string', value: string }
+    | { tag: 'boolean', value: boolean }
     | { tag: 'identifier', value: string }
     | { tag: 'call', target: Expr, selector: string, args: Expr[] }
 export type Module =
@@ -128,6 +129,11 @@ export class Parser {
         this.kwExn(")")
         return expr
     }
+    boolExpr(): Expr | null {
+        if (this.kw('true')) return { tag: 'boolean', value: true }
+        if (this.kw('false')) return { tag: 'boolean', value: false }
+        return null
+    }
     numExpr(): Expr | null {
         const tok = this.tok('number')
         if (!tok) return null
@@ -145,6 +151,7 @@ export class Parser {
     }
     baseExpr(): Expr | null {
         return this.parenExpr()
+            ?? this.boolExpr()
             ?? this.numExpr()
             ?? this.stringExpr()
             ?? this.identifierExpr()
