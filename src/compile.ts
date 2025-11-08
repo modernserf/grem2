@@ -39,7 +39,6 @@ type TypeRep =
     | { tag: 'void' }
     | { tag: 'valtype', valtype: number }
 
-
 type TypeInfo =
     | { tag: 'primitive', name: string; ops: Record<string, PrimitiveOp>; size: number; rep: TypeRep }
     | { tag: 'ref', type: TypeInfo; size: number; rep: TypeRep }
@@ -55,9 +54,8 @@ type ModuleInfo = { handlers: Map<string, HandlerInfo> }
 // TODO: indexes and offsets should be computed at _end_ of typecheck pass
 type ScopeInfo = {
     name: string, type: TypeInfo,
-} & (
-        | { location: 'local', localIndex: number }
-        | { location: 'memory', offset: number })
+} & (| { location: 'local', localIndex: number }
+    | { location: 'memory', offset: number })
 type ScopeLocation = ScopeInfo["location"];
 
 type PrimitiveOp =
