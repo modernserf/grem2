@@ -159,6 +159,30 @@ export const limits = {
     },
 };
 
+const SECTION_ID_GLOBAL = 6;
+
+export const globalidx = (x: number) => u32(x);
+
+export const mut = {
+    const: 0x00,
+    var: 0x01,
+};
+
+// t:valtype  m:mut
+export function globaltype(t: number, m: number): Bytes {
+    return [t, m];
+}
+
+// gt:globaltype  e:expr
+export function global(gt: Bytes, e: Bytes): Bytes {
+    return [...gt, ...e];
+}
+
+// glob*:vec(global)
+export function globalsec(globs: Bytes[]): Bytes {
+    return section(SECTION_ID_GLOBAL, vec(globs));
+}
+
 export const SECTION_ID_EXPORT = 7
 
 export function name(s: string): Bytes {
@@ -181,6 +205,9 @@ export const exportdesc = {
     },
     mem(idx: number): Bytes {
         return [0x02, ...memidx(idx)]
+    },
+    global(idx: number): Bytes {
+        return [0x03, ...globalidx(idx)]
     }
 }
 
@@ -241,6 +268,7 @@ export const instr = {
     end: 0x0b, br: 0x0c, br_if: 0x0d,
     call: 0x10,
     drop: 0x1a,
+    global: { get: 0x23, set: 0x24 },
     memory: { size: 0x3f, grow: 0x40 },
     i32: {
         load: 0x28, store: 0x36,
@@ -263,3 +291,4 @@ export const valtype = {
 };
 
 export const blocktype = { empty: 0x40, ...valtype };
+

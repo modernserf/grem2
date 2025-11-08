@@ -23,6 +23,26 @@ test('compiler', () => {
     assert.deepEqual(mod["inc:"](1), 2, "1 arity")
 })
 
+test('let stmt', () => {
+    const mod = loadMod(`
+        module main:
+        
+        on {foo} int:
+            let a := 1
+            a
+
+        on {bar} int:
+            let a := 1
+            let b := 2
+            let c := a + b
+            c + b
+    `)
+    assert.deepEqual(mod.$sp.value, 64, "stack pointer")
+    assert.deepEqual(mod.foo(), 1, "let stmt")
+    assert.deepEqual(mod.bar(), 5, "multiple lets")
+    assert.deepEqual(mod.$sp.value, 64, "stack pointer returns")
+})
+
 test('bools', () => {
     const mod = loadMod(`
         module main:

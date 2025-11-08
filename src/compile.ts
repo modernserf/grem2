@@ -1,5 +1,5 @@
 import type { Module, Expr, Stmt, Param } from "./parse.ts";
-import { code, func, funcidx, i32, instr, localidx, locals, valtype, module, typesec, funcsec, exportsec, codesec, functype, typeidx, exportdesc, export_ } from './wasm.ts';
+import { code, func, funcidx, i32, instr, localidx, locals, valtype, module, typesec, funcsec, exportsec, codesec, functype, typeidx, exportdesc, export_, memsec, mem, memtype, limits, global, globaltype, mut, memarg, globalidx, globalsec, memidx } from './wasm.ts';
 import type { Bytes } from './wasm.ts'
 
 function expected(expected: string, received: string): never {
@@ -30,16 +30,21 @@ type TypeRep =
     | { tag: 'void' }
     | { tag: 'valtype', valtype: number }
 
+
 type TypeInfo =
-    | { name: string; ops: Record<string, PrimitiveOp>; rep: TypeRep }
+    | { name: string; ops: Record<string, PrimitiveOp>; size: number; rep: TypeRep }
+
 type HandlerInfo =
     | { selector: string, returnType: TypeInfo, paramTypes: TypeInfo[]; funcIndex: number, typeIndex: number }
 type ModuleInfo = { handlers: Map<string, HandlerInfo> }
 
-type ScopeLocation = 'param' | 'local' | 'stack';
-
-type ScopeInfo =
-    | { name: string, type: TypeInfo, location: ScopeLocation, localIndex: number };
+// TODO: indexes and offsets should be computed at _end_ of typecheck pass
+type ScopeInfo = {
+    name: string, type: TypeInfo
+} & (| { location: 'param', localIndex: number }
+    | { location: 'local', localIndex: number }
+    | { location: 'stack', offset: number })
+type ScopeLocation = ScopeInfo["location"];
 
 type PrimitiveOp =
     | { returnType: TypeInfo, paramTypes: TypeInfo[], bytes: Bytes }
@@ -62,9 +67,9 @@ type IRDecl =
 
 function initTypes(): Record<string, TypeInfo> {
     const types: Record<string, TypeInfo> = {
-        void: { name: 'void', ops: {}, rep: { tag: 'void' } },
-        int: { name: 'int', ops: {}, rep: { tag: 'valtype', valtype: valtype.i32 } },
-        bool: { name: 'bool', ops: {}, rep: { tag: 'valtype', valtype: valtype.i32 } },
+        void: { name: 'void', ops: {}, size: 0, rep: { tag: 'void' } },
+        int: { name: 'int', ops: {}, size: 4, rep: { tag: 'valtype', valtype: valtype.i32 } },
+        bool: { name: 'bool', ops: {}, size: 4, rep: { tag: 'valtype', valtype: valtype.i32 } },
     };
     types.int.ops = {
         "+:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.add] },
@@ -96,6 +101,9 @@ export class ModuleCompiler {
     handlers = new Map<string, HandlerInfo>();
     typesec: Bytes[] = [];
     funcsec: Bytes[] = [];
+    globals = {
+        sp: { index: 0, valtype: valtype.i32 },
+    }
     module({ name, body }: Module): { bytes: Bytes } {
         this.name = this.moduleIdentifier(name);
         const exports = []
@@ -109,6 +117,18 @@ export class ModuleCompiler {
             const res = this.addHandler(decl.selector, paramTypes, returnType)
             exports.push(export_(decl.selector, exportdesc.func(res.funcIndex)))
         }
+        exports.push(export_("$memory", exportdesc.mem(0)));
+
+        const globals: Bytes[] = []
+        const STACK_BASE = 64;
+        for (const [name, g] of Object.entries(this.globals)) {
+            exports.push(export_("$" + name, exportdesc.global(globals.length)));
+            globals.push(
+                global(globaltype(g.valtype, mut.var), [
+                    instr.i32.const, ...i32(STACK_BASE), instr.end,
+                ]),
+            )
+        }
 
         // second pass: compile handlers
         const codes = []
@@ -121,6 +141,8 @@ export class ModuleCompiler {
         const bytes = module([
             typesec(this.typesec),
             funcsec(this.funcsec),
+            memsec([mem(memtype(limits.min(1)))]),
+            globalsec(globals),
             exportsec(exports),
             codesec(codes),
         ])
@@ -178,8 +200,22 @@ export class HandlerCompiler {
             checkTypes(this.info.returnType, this.module.types.void);
         }
 
-        const bytes: Bytes[] = [];
         // second pass: bytes
+        const stackSize = this.nextStackOffset();
+
+        const bytes: Bytes[] = [];
+        if (stackSize > 0) {
+            bytes.push([
+                instr.global.get,
+                ...globalidx(this.module.globals.sp.index),
+                instr.i32.const,
+                ...i32(stackSize),
+                instr.i32.sub,
+                instr.global.set,
+                ...globalidx(this.module.globals.sp.index),
+            ])
+        }
+
         for (const stmt of stmts) {
             bytes.push(this.compileStmt(stmt))
             if (stmt.returnType.rep.tag === 'valtype') {
@@ -187,6 +223,19 @@ export class HandlerCompiler {
             }
         }
         if (lastStmt) bytes.push(this.compileStmt(lastStmt))
+
+        if (stackSize > 0) {
+            bytes.push([
+                instr.global.get,
+                ...globalidx(this.module.globals.sp.index),
+                instr.i32.const,
+                ...i32(stackSize),
+                instr.i32.add,
+                instr.global.set,
+                ...globalidx(this.module.globals.sp.index),
+            ])
+        }
+
         const codeBytes = code(func(
             this.localsAlloc(),
             [...bytes.flat(), instr.end]
@@ -197,12 +246,32 @@ export class HandlerCompiler {
     binding(expr: Expr): string {
         return identifierExn(expr);
     }
-    addVar(name: string, type: TypeInfo, location: ScopeLocation) {
+    nextLocal() {
+        return [...this.vars.values()].filter(v => v.location !== 'stack').length;
+    }
+    nextStackOffset() {
+        let offset = 0
+        for (const v of this.vars.values()) {
+            if (v.location === 'stack') offset += v.type.size
+        }
+        return offset
+    }
+    addVar(name: string, type: TypeInfo, location: ScopeLocation): ScopeInfo {
         if (this.vars.has(name) || this.module.name === name) throw new Error(`duplicate name ${name}`);
-        const localIndex = this.vars.size;
-        const info = { name, type, location, localIndex }
-        this.vars.set(name, info);
-        return info;
+
+        switch (location) {
+            case 'param':
+            case 'local': {
+                const info = { name, type, location, localIndex: this.nextLocal() }
+                this.vars.set(name, info);
+                return info;
+            }
+            case 'stack': {
+                const info = { name, type, location, offset: this.nextStackOffset() }
+                this.vars.set(name, info);
+                return info;
+            }
+        }
     }
     getVar(name: string): ScopeInfo | null {
         return this.vars.get(name) ?? null
@@ -238,17 +307,27 @@ export class HandlerCompiler {
     letStmt(binding: Expr, expr: Expr): IRStmt {
         const name = this.binding(binding);
         const irExpr = this.expr(expr);
-        const info = this.addVar(name, irExpr.type, 'local')
+        const info = this.addVar(name, irExpr.type, 'stack')
         return { tag: 'let', returnType: this.module.types.void, info, expr: irExpr }
     }
     compileStmt(stmt: IRStmt): Bytes {
         switch (stmt.tag) {
             case 'let':
-                return [
-                    ...this.compileExpr(stmt.expr),
-                    instr.local.set,
-                    ...localidx(stmt.info.localIndex)
-                ]
+                if (stmt.info.location === 'stack') {
+                    return [
+                        instr.global.get,
+                        ...globalidx(this.module.globals.sp.index),
+                        ...this.compileExpr(stmt.expr),
+                        instr.i32.store,
+                        ...memarg(0, stmt.info.offset),
+                    ]
+                } else {
+                    return [
+                        ...this.compileExpr(stmt.expr),
+                        instr.local.set,
+                        ...localidx(stmt.info.localIndex)
+                    ]
+                }
             case 'expr':
                 return this.compileExpr(stmt.expr)
         }
@@ -303,7 +382,18 @@ export class HandlerCompiler {
             case 'number':
                 return [instr.i32.const, ...i32(expr.value)];
             case 'identifier':
-                return [instr.local.get, ...localidx(expr.info.localIndex)]
+                switch (expr.info.location) {
+                    case 'stack':
+                        return [
+                            instr.global.get,
+                            ...globalidx(this.module.globals.sp.index),
+                            instr.i32.load,
+                            ...memarg(0, expr.info.offset),
+                        ]
+                    case 'param':
+                    case 'local':
+                        return [instr.local.get, ...localidx(expr.info.localIndex)]
+                }
             case 'call':
                 return [
                     ...expr.args.flatMap(arg => this.compileExpr(arg)),
