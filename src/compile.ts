@@ -54,10 +54,10 @@ type ModuleInfo = { handlers: Map<string, HandlerInfo> }
 
 // TODO: indexes and offsets should be computed at _end_ of typecheck pass
 type ScopeInfo = {
-    name: string, type: TypeInfo
-} & (| { location: 'param', localIndex: number }
-    | { location: 'local', localIndex: number }
-    | { location: 'stack', offset: number })
+    name: string, type: TypeInfo,
+} & (
+        | { location: 'local', localIndex: number }
+        | { location: 'memory', offset: number })
 type ScopeLocation = ScopeInfo["location"];
 
 type PrimitiveOp =
@@ -69,10 +69,13 @@ type IRExpr = { type: TypeInfo } & (
     | { tag: 'identifier', info: ScopeInfo }
     | { tag: 'call', args: IRExpr[], handler: HandlerInfo }
     | { tag: 'op', target: IRExpr, args: IRExpr[], op: PrimitiveOp }
+    | { tag: 'ref', info: ScopeInfo; offset: number }
+    | { tag: 'deref', expr: IRExpr }
 )
 type IRStmt = { returnType: TypeInfo } & (
     | { tag: 'let', info: ScopeInfo, expr: IRExpr }
     | { tag: 'assign', target: ScopeInfo, expr: IRExpr }
+    | { tag: 'assignRef', target: IRExpr, expr: IRExpr }
     | { tag: 'expr', expr: IRExpr }
 )
 type IRDecl =
@@ -181,6 +184,9 @@ export class ModuleCompiler {
         return identifierExn(name)
     }
     typeExpr(type: Expr): TypeInfo {
+        if (type.tag === 'call' && type.selector === 'ref') {
+            return ref(this.typeExpr(type.target))
+        }
         const typeName = identifierExn(type);
         return this.types[typeName] ?? unknownType(typeName)!
     }
@@ -262,12 +268,12 @@ export class HandlerCompiler {
         return identifierExn(expr);
     }
     nextLocal() {
-        return [...this.vars.values()].filter(v => v.location !== 'stack').length;
+        return [...this.vars.values()].filter(v => v.location !== 'memory').length;
     }
     nextStackOffset() {
         let offset = 0
         for (const v of this.vars.values()) {
-            if (v.location === 'stack') offset += v.type.size
+            if (v.location === 'memory') offset += v.type.size
         }
         return offset
     }
@@ -275,13 +281,12 @@ export class HandlerCompiler {
         if (this.vars.has(name) || this.module.name === name) throw new Error(`duplicate name ${name}`);
 
         switch (location) {
-            case 'param':
             case 'local': {
                 const info = { name, type, location, localIndex: this.nextLocal() }
                 this.vars.set(name, info);
                 return info;
             }
-            case 'stack': {
+            case 'memory': {
                 const info = { name, type, location, offset: this.nextStackOffset() }
                 this.vars.set(name, info);
                 return info;
@@ -306,7 +311,7 @@ export class HandlerCompiler {
         for (const [i, param] of params.entries()) {
             const type = this.info.paramTypes[i];
             const name = this.binding(param.binding);
-            this.addVar(name, type, 'param');
+            this.addVar(name, type, 'local');
         }
     }
     stmt(stmt: Stmt): IRStmt {
@@ -324,10 +329,15 @@ export class HandlerCompiler {
     letStmt(binding: Expr, expr: Expr): IRStmt {
         const name = this.binding(binding);
         const irExpr = this.expr(expr);
-        const info = this.addVar(name, irExpr.type, 'stack')
+        const info = this.addVar(name, irExpr.type, 'memory')
         return { tag: 'let', returnType: this.module.types.void, info, expr: irExpr }
     }
     assignStmt(target: Expr, expr: Expr): IRStmt {
+        if (target.tag === 'call' && target.selector === 'deref') {
+            const targetIR = this.expr(target.target);
+            const irExpr = this.expr(expr);
+            return { tag: 'assignRef', target: targetIR, expr: irExpr, returnType: this.module.types.void }
+        }
         const name = this.binding(target);
         const irExpr = this.expr(expr);
         const info = this.getVar(name) ?? unknownVar(name)!;
@@ -336,14 +346,14 @@ export class HandlerCompiler {
     compileStmt(stmt: IRStmt): Bytes {
         switch (stmt.tag) {
             case 'let':
-                if (stmt.info.location === 'stack') {
+                if (stmt.info.location === 'memory') {
                     const offset = stmt.info.offset;
-                    return this.compileMemoryExpr(stmt.expr).flatMap(({ store, bytes }, i) => [
+                    return this.compileMemoryExpr(stmt.expr).flatMap(({ store, bytes, size }, i) => [
                         instr.global.get,
                         ...globalidx(this.module.globals.sp.index),
                         ...bytes,
                         store,
-                        ...memarg(0, offset + i),
+                        ...memarg(0, offset + (i * size)),
                     ])
                 } else {
                     return [
@@ -360,17 +370,25 @@ export class HandlerCompiler {
                             instr.local.set,
                             ...localidx(stmt.target.localIndex),
                         ]
-                    case 'stack': {
+                    case 'memory': {
                         const offset = stmt.target.offset;
-                        return this.compileMemoryExpr(stmt.expr).flatMap(({ store, bytes }, i) => [
+                        return this.compileMemoryExpr(stmt.expr).flatMap(({ store, bytes, size }, i) => [
                             instr.global.get,
                             ...globalidx(this.module.globals.sp.index),
                             ...bytes,
                             store,
-                            ...memarg(0, offset + i),
+                            ...memarg(0, offset + (i * size)),
                         ])
                     }
                 }
+            case 'assignRef':
+                return this.compileMemoryExpr(stmt.expr).flatMap(({ store, bytes, size }, i) => [
+                    // TODO: handle complex exprs here
+                    ...this.compileExpr(stmt.target),
+                    ...bytes,
+                    store,
+                    ...memarg(0, i * size),
+                ])
             case 'expr':
                 return this.compileExpr(stmt.expr)
         }
@@ -405,6 +423,13 @@ export class HandlerCompiler {
         if (target.tag === 'identifier') return this.module.getModule(target.value);
         return null
     }
+    refExpr(target: Expr): IRExpr {
+        const binding = this.binding(target);
+        const info = this.getVar(binding) ?? unknownVar(binding)!;
+        if (info.location !== 'memory') throw new Error('must be on shadow stack')
+        const type = ref(info.type)
+        return { tag: 'ref', type, info, offset: info.offset }
+    }
     callExpr(target: Expr, selector: string, args: Expr[]): IRExpr {
         const mod = this.moduleTarget(target);
         if (mod) {
@@ -412,6 +437,7 @@ export class HandlerCompiler {
             const argsIR = this.callArgs(handler.paramTypes, args);
             return { tag: 'call', type: handler.returnType, handler, args: argsIR }
         }
+        if (selector === "ref") return this.refExpr(target)
 
         const targetIR = this.expr(target);
         switch (targetIR.type.tag) {
@@ -421,12 +447,14 @@ export class HandlerCompiler {
                 return { tag: 'op', type: op.returnType, op, target: targetIR, args: argsIR }
             }
             case 'ref':
+                if (selector === "deref") return { tag: 'deref', type: targetIR.type.type, expr: targetIR }
+
                 throw new Error("todo")
         }
     }
     // 
-    compileMemoryExpr(expr: IRExpr): { store: number, bytes: Bytes }[] {
-        return [{ bytes: this.compileExpr(expr), store: instr.i32.store }]
+    compileMemoryExpr(expr: IRExpr): { store: number, load: number, bytes: Bytes, size: number }[] {
+        return [{ bytes: this.compileExpr(expr), store: instr.i32.store, load: instr.i32.load, size: 4 }]
     }
     compileExpr(expr: IRExpr): Bytes {
         switch (expr.tag) {
@@ -436,14 +464,13 @@ export class HandlerCompiler {
                 return [instr.i32.const, ...i32(expr.value)];
             case 'identifier':
                 switch (expr.info.location) {
-                    case 'stack':
+                    case 'memory':
                         return [
                             instr.global.get,
                             ...globalidx(this.module.globals.sp.index),
                             instr.i32.load,
                             ...memarg(0, expr.info.offset),
                         ]
-                    case 'param':
                     case 'local':
                         return [instr.local.get, ...localidx(expr.info.localIndex)]
                 }
@@ -459,6 +486,20 @@ export class HandlerCompiler {
                     ...expr.args.flatMap(arg => this.compileExpr(arg)),
                     ...expr.op.bytes,
                 ]
+            case 'ref':
+                return [
+                    instr.global.get,
+                    ...globalidx(this.module.globals.sp.index),
+                    instr.i32.const,
+                    ...i32(expr.offset),
+                    instr.i32.add,
+                ]
+            case 'deref':
+                return this.compileMemoryExpr(expr.expr).flatMap(({ bytes, load, size }, i) => [
+                    ...bytes,
+                    load,
+                    ...memarg(0, size * i)
+                ])
         }
     }
 }

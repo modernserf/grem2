@@ -75,3 +75,30 @@ test("assign", () => {
 
     assert.deepEqual(mod.assign(), 2, 'assign')
 })
+
+test("refs", () => {
+    const mod = loadMod(`
+        module main:
+        
+        on {deref} int:
+            let a := 1
+            let b := a{ref}
+            b{deref}
+
+        on {assign} int:
+            let a := 1
+            let b := a{ref}
+            
+            b{deref} := 2
+            a
+
+        on {ptr} int{ref}:
+            let a := 1
+            let b := a{ref}
+            b
+    `)
+
+    assert.deepEqual(mod.deref(), 1, 'deref')
+    assert.deepEqual(mod.assign(), 2, 'assign ref')
+    assert.deepEqual(mod.ptr(), 56, 'ptr')
+})
