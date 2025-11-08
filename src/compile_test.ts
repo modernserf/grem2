@@ -62,3 +62,16 @@ test('bools', () => {
     assert.deepEqual(mod.and(), 0)
     assert.deepEqual(mod.or(), 1)
 })
+
+test("assign", () => {
+    const mod = loadMod(`
+        module main:
+        
+        on {assign} int:
+            let a := 1
+            a := 2
+            a
+    `)
+
+    assert.deepEqual(mod.assign(), 2, 'assign')
+})

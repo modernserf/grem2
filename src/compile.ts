@@ -23,7 +23,16 @@ function unknownVar(name: string) {
 }
 
 function checkTypes(left: TypeInfo, right: TypeInfo) {
-    if (left.name !== right.name) expected(left.name, right.name);
+    switch (left.tag) {
+        case "primitive":
+            if (right.tag !== 'primitive') expected(left.tag, right.tag);
+            if (left.name !== right.name) expected(left.name, right.name);
+            return
+        case "ref":
+            if (right.tag !== 'ref') expected(left.tag, right.tag);
+            checkTypes(left.type, right.type)
+            return
+    }
 }
 
 type TypeRep =
@@ -32,7 +41,12 @@ type TypeRep =
 
 
 type TypeInfo =
-    | { name: string; ops: Record<string, PrimitiveOp>; size: number; rep: TypeRep }
+    | { tag: 'primitive', name: string; ops: Record<string, PrimitiveOp>; size: number; rep: TypeRep }
+    | { tag: 'ref', type: TypeInfo; size: number; rep: TypeRep }
+
+function ref(type: TypeInfo): TypeInfo {
+    return { tag: 'ref', type, size: 4, rep: { tag: 'valtype', valtype: valtype.i32 } }
+}
 
 type HandlerInfo =
     | { selector: string, returnType: TypeInfo, paramTypes: TypeInfo[]; funcIndex: number, typeIndex: number }
@@ -58,6 +72,7 @@ type IRExpr = { type: TypeInfo } & (
 )
 type IRStmt = { returnType: TypeInfo } & (
     | { tag: 'let', info: ScopeInfo, expr: IRExpr }
+    | { tag: 'assign', target: ScopeInfo, expr: IRExpr }
     | { tag: 'expr', expr: IRExpr }
 )
 type IRDecl =
@@ -66,10 +81,10 @@ type IRDecl =
 
 
 function initTypes(): Record<string, TypeInfo> {
-    const types: Record<string, TypeInfo> = {
-        void: { name: 'void', ops: {}, size: 0, rep: { tag: 'void' } },
-        int: { name: 'int', ops: {}, size: 4, rep: { tag: 'valtype', valtype: valtype.i32 } },
-        bool: { name: 'bool', ops: {}, size: 4, rep: { tag: 'valtype', valtype: valtype.i32 } },
+    const types: Record<string, TypeInfo & { tag: 'primitive' }> = {
+        void: { tag: 'primitive', name: 'void', ops: {}, size: 0, rep: { tag: 'void' } },
+        int: { tag: 'primitive', name: 'int', ops: {}, size: 4, rep: { tag: 'valtype', valtype: valtype.i32 } },
+        bool: { tag: 'primitive', name: 'bool', ops: {}, size: 4, rep: { tag: 'valtype', valtype: valtype.i32 } },
     };
     types.int.ops = {
         "+:": { returnType: types.int, paramTypes: [types.int], bytes: [instr.i32.add] },
@@ -298,6 +313,8 @@ export class HandlerCompiler {
         switch (stmt.tag) {
             case 'let':
                 return this.letStmt(stmt.binding, stmt.expr)
+            case 'assign':
+                return this.assignStmt(stmt.target, stmt.expr);
             case 'expr': {
                 const expr = this.expr(stmt.expr)
                 return { tag: 'expr', returnType: expr.type, expr }
@@ -310,23 +327,49 @@ export class HandlerCompiler {
         const info = this.addVar(name, irExpr.type, 'stack')
         return { tag: 'let', returnType: this.module.types.void, info, expr: irExpr }
     }
+    assignStmt(target: Expr, expr: Expr): IRStmt {
+        const name = this.binding(target);
+        const irExpr = this.expr(expr);
+        const info = this.getVar(name) ?? unknownVar(name)!;
+        return { tag: 'assign', target: info, expr: irExpr, returnType: this.module.types.void }
+    }
     compileStmt(stmt: IRStmt): Bytes {
         switch (stmt.tag) {
             case 'let':
                 if (stmt.info.location === 'stack') {
-                    return [
+                    const offset = stmt.info.offset;
+                    return this.compileMemoryExpr(stmt.expr).flatMap(({ store, bytes }, i) => [
                         instr.global.get,
                         ...globalidx(this.module.globals.sp.index),
-                        ...this.compileExpr(stmt.expr),
-                        instr.i32.store,
-                        ...memarg(0, stmt.info.offset),
-                    ]
+                        ...bytes,
+                        store,
+                        ...memarg(0, offset + i),
+                    ])
                 } else {
                     return [
                         ...this.compileExpr(stmt.expr),
                         instr.local.set,
                         ...localidx(stmt.info.localIndex)
                     ]
+                }
+            case 'assign':
+                switch (stmt.target.location) {
+                    case 'local':
+                        return [
+                            ...this.compileExpr(stmt.expr),
+                            instr.local.set,
+                            ...localidx(stmt.target.localIndex),
+                        ]
+                    case 'stack': {
+                        const offset = stmt.target.offset;
+                        return this.compileMemoryExpr(stmt.expr).flatMap(({ store, bytes }, i) => [
+                            instr.global.get,
+                            ...globalidx(this.module.globals.sp.index),
+                            ...bytes,
+                            store,
+                            ...memarg(0, offset + i),
+                        ])
+                    }
                 }
             case 'expr':
                 return this.compileExpr(stmt.expr)
@@ -371,9 +414,19 @@ export class HandlerCompiler {
         }
 
         const targetIR = this.expr(target);
-        const op = targetIR.type.ops[selector] ?? unknownHandler(selector)!;
-        const argsIR = this.callArgs(op.paramTypes, args);
-        return { tag: 'op', type: op.returnType, op, target: targetIR, args: argsIR }
+        switch (targetIR.type.tag) {
+            case 'primitive': {
+                const op = targetIR.type.ops[selector] ?? unknownHandler(selector)!;
+                const argsIR = this.callArgs(op.paramTypes, args);
+                return { tag: 'op', type: op.returnType, op, target: targetIR, args: argsIR }
+            }
+            case 'ref':
+                throw new Error("todo")
+        }
+    }
+    // 
+    compileMemoryExpr(expr: IRExpr): { store: number, bytes: Bytes }[] {
+        return [{ bytes: this.compileExpr(expr), store: instr.i32.store }]
     }
     compileExpr(expr: IRExpr): Bytes {
         switch (expr.tag) {

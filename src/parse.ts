@@ -80,6 +80,7 @@ export type Decl =
 export type Stmt =
     | { tag: 'expr', expr: Expr }
     | { tag: 'let', binding: Expr, expr: Expr }
+    | { tag: 'assign', target: Expr, expr: Expr }
 
 export type Expr =
     | { tag: 'number', value: number }
@@ -224,14 +225,21 @@ export class Parser {
     }
     letStmt(): Stmt | null {
         if (!this.kw("let")) return null
-        const binding = this.exprExn();
+        const binding = this.opExpr() ?? this.expected('binding')!;
         this.kwExn(":=")
         const expr = this.exprExn();
         return { tag: 'let', binding, expr }
     }
+    assignStmt(): Stmt | null {
+        let target = this.exprStmt();
+        if (!target) return null;
+        if (!this.kw(':=')) return target;
+        const expr = this.exprExn();
+        return { tag: 'assign', target: target.expr, expr }
+    }
     stmt(): Stmt | null {
         return this.letStmt()
-            ?? this.exprStmt();
+            ?? this.assignStmt();
     }
     stmtExn(): Stmt {
         return this.stmt() ?? this.expected("stmt")!
