@@ -11,7 +11,7 @@ type Token = TokenInfo & (
 )
 type TokenOf<T extends Token["tag"]> = Token & { tag: T }
 
-const keywords = new Set(["let", "module", "on", "true", "false"])
+const keywords = new Set(["let", "module", "else", "if", "end", "on", "true", "false"])
 
 export class Lexer {
     indents: number[] = [0];
@@ -88,6 +88,7 @@ export type Expr =
     | { tag: 'boolean', value: boolean }
     | { tag: 'identifier', value: string }
     | { tag: 'call', target: Expr, selector: string, args: Expr[] }
+    | { tag: 'if', conds: { cond: Expr, then: Stmt[] }[], else: Stmt[] }
 export type Module =
     | { tag: 'module', name: Expr, body: Decl[] }
 
@@ -130,32 +131,56 @@ export class Parser {
         this.kwExn(")")
         return expr
     }
-    boolExpr(): Expr | null {
-        if (this.kw('true')) return { tag: 'boolean', value: true }
-        if (this.kw('false')) return { tag: 'boolean', value: false }
-        return null
+    identifierExpr(): Expr | null {
+        const tok = this.tok('identifier')
+        if (!tok) return null
+        return { tag: 'identifier', value: tok.value }
     }
     numExpr(): Expr | null {
         const tok = this.tok('number')
         if (!tok) return null
         return { tag: 'number', value: tok.value }
     }
+    boolExpr(): Expr | null {
+        if (this.kw('true')) return { tag: 'boolean', value: true }
+        if (this.kw('false')) return { tag: 'boolean', value: false }
+        return null
+    }
     stringExpr(): Expr | null {
         const tok = this.tok('string')
         if (!tok) return null
         return { tag: 'string', value: tok.value }
     }
-    identifierExpr(): Expr | null {
-        const tok = this.tok('identifier')
-        if (!tok) return null
-        return { tag: 'identifier', value: tok.value }
+    ifExpr(): Expr | null {
+        if (!this.kw('if')) return null
+        const cond = this.exprExn();
+        this.kwExn(":");
+        const then = this.block();
+        const conds = [{ cond, then }];
+        while (true) {
+            if (this.kw('end')) {
+                return { tag: 'if', conds, else: [] }
+            }
+            this.kwExn('else');
+            if (this.kw(':')) {
+                const else_ = this.block();
+                this.kwExn('end');
+                return { tag: 'if', conds, else: else_ }
+            }
+            this.kwExn('if');
+            const cond = this.exprExn();
+            this.kwExn(":");
+            const then = this.block();
+            conds.push({ cond, then })
+        }
     }
     baseExpr(): Expr | null {
         return this.parenExpr()
-            ?? this.boolExpr()
-            ?? this.numExpr()
-            ?? this.stringExpr()
             ?? this.identifierExpr()
+            ?? this.numExpr()
+            ?? this.boolExpr()
+            ?? this.stringExpr()
+            ?? this.ifExpr()
             ?? null
     }
     selectorPart(): string {
