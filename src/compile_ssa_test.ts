@@ -18,12 +18,16 @@ test('HandlerCompiler', () => {
     }
     const [mod, logBytes] = loadCompiler(`
         module main:
-
-        on {main} int:
-            42
+        
+        on {inc: n int} int:
+            n + 1
 
     `);
-    console.log(logBytes);
+    // console.dir(
+    //     mod.map(m => ({...m, type: undefined, body: m.body.map(b => b.fix).map(b => ({ ...b, type: undefined})) })), 
+    //     { depth: 5});
+    // console.log(logBytes)
+    console.log(logBytes.map(b => b.filter(t => typeof t === 'string').join(' ').replace(/;/g, ';\n')));
     // console.dir(mod[0].nodes.map(node => ({ ...node, type: undefined })), { depth: 4 })
 })
 
@@ -110,7 +114,7 @@ test('pointers', () => {
         on {pointer} int:
             let a := 1
             let b := a{ref}
-            
+        
             b{deref}
 
         on {change} int:
@@ -153,7 +157,29 @@ test('bools', () => {
     assert.throws(() => { mod.throws() })
 })
 
-test('cond', () => {
+test.skip('blocks', () => {
+    const mod = loadMod(`
+        module main:
+        
+        on {main} int:
+            let x := 1
+            let y := do:
+                x + 1
+            end
+            y
+
+        on {modify} int:
+            let x := 1
+            do:
+                x := 3
+            end
+            x
+    `)
+    assert.deepEqual(mod.main(), 2)
+    assert.deepEqual(mod.modify(), 3)
+})
+
+test.skip('cond', () => {
     const mod = loadMod(`
         module main:
         

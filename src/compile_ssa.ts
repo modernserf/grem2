@@ -1,5 +1,5 @@
 import type { Module as ASTModule, Decl, Expr, Param, Stmt } from "./parse.ts";
-import { blocktype, code, codesec, export_, exportdesc, exportsec, func, funcidx, funcsec, functype, global, globalidx, globalsec, globaltype, i32, instr, limits, localidx, locals, mem, memarg, memsec, memtype, module, mut, typeidx, typesec, valtype } from "./wasm.ts"
+import { blocktype, code, codesec, export_, exportdesc, exportsec, func, funcidx, funcsec, functype, global, globalidx, globalsec, globaltype, i32, instr, limits, localidx, locals as locals_, mem, memarg, memsec, memtype, module, mut, typeidx, typesec, valtype } from "./wasm.ts"
 import type { Bytes } from './wasm.ts';
 
 function unreachable(): never {
@@ -8,7 +8,7 @@ function unreachable(): never {
 function todo(message?: string): never {
     throw new Error(message ? `todo: ${message}` : 'todo');
 }
-function unknown(type: string, name: string): never {
+function unknown(type: string, name: string | number): never {
     throw new Error(`Unknown ${type} ${name}`)
 }
 function expected(expected: string, received: string): never {
@@ -76,7 +76,7 @@ type ModuleExport = { name: string } & (
     | { tag: 'memory', memidx: number }
 )
 
-const STACK_BASE = 64;
+const STACK_BASE = 128;
 
 export class ModuleCompiler {
     modules = new Map();
@@ -166,7 +166,8 @@ export class ModuleCompiler {
 
                     this.exports.push({ tag: 'func', funcidx, name: decl.selector })
 
-                    this.handlers.set(decl.selector, { tag: 'func', paramTypes, returnType, funcidx })
+                    this.handlers.set(decl.selector,
+                        { tag: 'func', selector: decl.selector, paramTypes, returnType, funcidx })
                 }
             }
         }
@@ -179,17 +180,17 @@ export class ModuleCompiler {
                 todo('type expr')
         }
     }
-    compiledHandlers: HandlerCompiler[] = [];
+    compiledHandlers: IR2[] = [];
     logBytes: LogBytes[] = [];
     compileHandlers(body: Decl[]) {
         for (const decl of body) {
             switch (decl.tag) {
                 case 'on': {
-                    const c = new HandlerCompiler(this);
-                    c.handler(this.handlers.get(decl.selector)!, decl.params, decl.body);
-                    const res = c.compile();
+                    const handler = this.handlers.get(decl.selector)!
+                    const node = ir2Builder(this, handler, decl.params, decl.body);
+                    const res = compile2(this, handler, node);
                     this.codes.push(res.bytes);
-                    this.compiledHandlers.push(c);
+                    this.compiledHandlers.push(node);
                     this.logBytes.push(res.logBytes);
                 }
             }
@@ -197,343 +198,386 @@ export class ModuleCompiler {
     }
 };
 
-type IRNode = {
-    type: Type,
-    sync?: boolean,
-    storage?: Storage,
-} & (
-        | { tag: 'const', value: number }
-        | { tag: 'ref', ref: number }
-        | { tag: 'call', selector: string, handler: Handler, args: number[] }
-        | { tag: 'param' }
-        | { tag: 'void' }
-        | { tag: 'if', cond: number, then: number, else: number }
-        // | { tag: 'phi', left: number, right: number }
-    )
-type Storage =
-    | { tag: 'const', value: number }
-    | { tag: 'local', localidx: number }
-    | { tag: 'param', localidx: number }
-    | { tag: 'memory', offset: number }
-
 type Var = { index: number; type: Type }
 
 type LogBytes = Array<number | string>;
 
-export class HandlerCompiler {
-    nodes: IRNode[] = []
-    returnNode = 0;
-    vars: Map<string, Var> = new Map();
-    module: ModuleCompiler;
-    constructor(module: ModuleCompiler) {
-        this.module = module;
-    }
-    push(node: IRNode): number {
-        const index = this.nodes.length;
-        this.nodes.push(node)
+type IR2Of<T> = { type: Type } & (
+    | { tag: 'void' }
+    | { tag: 'const', value: number }
+    | { tag: 'get', index: number }
+    | { tag: 'param', index: number }
+    | { tag: 'ref', index: number }
+    | { tag: 'load', index: number }
+    | { tag: 'let', index: number, value: T }
+    | { tag: 'store', index: number, value: T }
+    | { tag: 'drop', value: T }
+    | { tag: 'call', handler: Handler, args: T[] }
+    | { tag: 'do', body: T[] }
+    | { tag: 'if', cond: T, then: T[], else: T[] }
+)
+
+type IR2 = IR2Of<{ fix: IR2 }>
+const fix = <T>(n: T) => ({ fix: n })
+
+function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]) {
+    const load = (idx: number, type: Type) => ({ tag: 'load', index: idx, type }) as const
+    const vars = new Map<string, Var>()
+
+    let currentBlock: IR2[] = []
+    let counter = params.length;
+    const store = (value: IR2) => {
+        const index = counter++;
+        currentBlock.push({ tag: 'store', index, value: fix(value), type: TYPES.void })
         return index
     }
-    getVar(name: string): Var {
-        return this.vars.get(name) ?? unknown('var', name)
-    }
-    initVar(name: string, index: number) {
-        if (this.vars.has(name)) throw new Error(`duplicate var ${name}`);
-        this.vars.set(name, { index, type: this.nodes[index].type })
-    }
-    updateVar(name: string, index: number) {
-        const v = this.getVar(name)
-        this.module.checkType(v.type, this.nodes[index].type)
-        v.index = index
-    }
-    handler(handler: Handler, params: Param[], body: Stmt[]) {
-        for (const [i, param] of params.entries()) {
-            const type = handler.paramTypes[i];
-            const binding = this.binding(param.binding);
-            const id = this.push({ tag: 'param', type })
-            this.initVar(binding, id);
+    function block(nodes: Stmt[]): IR2 & { tag: 'do' } {
+        const parentBlock = currentBlock;
+        currentBlock = [];
+        let res = null
+        for (const node of nodes) {
+            res = stmt(node)
         }
+        if (res) currentBlock.push(load(res.index, res.type))
+        const resultBlock = currentBlock;
+        currentBlock = parentBlock;
+        return { tag: 'do', body: resultBlock.map(fix), type: res?.type ?? TYPES.void }
+    }
+    const tee = (value: IR2) => load(store(value), value.type)
 
-        const returnValue = this.block(body);
-        if (returnValue) {
-            this.module.checkType(handler.returnType, this.nodes[returnValue.expr].type);
-            this.returnNode = returnValue.expr
-        } else {
-            this.module.checkType(handler.returnType, TYPES.void);
-            this.returnNode = this.push({ tag: 'void', type: TYPES.void, sync: true })
-        }
+    for (const [i, param] of params.entries()) {
+        const type = handler.paramTypes[i];
+        const index = store({ tag: 'param', index: i, type })
+        vars.set(binding(param.binding), { index, type })
+        console.log('set param', index)
     }
-    block(block: Stmt[]): { expr: number } | null {
-        let returnValue: { expr: number } | null = null
-        for (const stmt of block) {
-            returnValue = this.stmt(stmt)
+    const paramBlock = currentBlock;
+
+    const rootBlock = block(body);
+    rootBlock.body = [...paramBlock, ...rootBlock.body.map(b => b.fix)].map(fix)
+    module.checkType(handler.returnType, rootBlock.type);
+    return rootBlock;
+
+
+    function callTarget(target: Expr) {
+        if (target.tag === 'identifier') {
+            const m = module.modules.get(target.value);
+            if (m) return { tag: 'module', module: m } as const
         }
-        return returnValue
+        const res = expr(target);
+        return { tag: 'expr', expr: res } as const
     }
-    stmt(stmt: Stmt): { expr: number } | null {
-        switch (stmt.tag) {
-            case 'expr': {
-                const expr = this.expr(stmt.expr)
-                return { expr }
+
+    function expr(node: Expr): IR2 & { tag: 'load' } {
+        switch (node.tag) {
+            case 'number':
+                return tee({ tag: "const", value: node.value, type: TYPES.int })
+            case 'string':
+                todo();
+            case 'boolean':
+                return tee({ tag: "const", value: node.value ? 1 : 0, type: TYPES.bool })
+            case 'identifier': {
+                const v = vars.get(node.value) ?? unknown('var', node.value);
+                return load(v.index, v.type)
             }
+            case 'call': {
+                if (node.selector === 'ref') {
+                    const ref = expr(node.target);
+                    const type = refType(ref.type);
+                    return tee({ tag: 'ref', index: ref.index, type })
+                }
+
+                const tgt = callTarget(node.target)
+                const args = node.args.map(expr);
+                let handler: Handler
+                switch (tgt.tag) {
+                    case 'module':
+                        handler = tgt.module.handlers.get(node.selector) ?? unknown('handler', node.selector)
+                        break
+                    case 'expr':
+                        args.unshift(tgt.expr)
+                        handler = tgt.expr.type.handlers.get(node.selector) ?? unknown('handler', node.selector)
+                        break
+                }
+                for (const [i, paramType] of handler.paramTypes.entries()) {
+                    module.checkType(paramType, args[i].type)
+                }
+                return tee({ tag: 'call', handler, args: args.map(fix), type: handler.returnType })
+            }
+            case 'do':
+            case 'if':
+                todo()
+        }
+    }
+
+    function binding(node: Expr) {
+        if (node.tag !== 'identifier') todo('binding')
+        return node.value
+    }
+
+    function stmt(node: Stmt) {
+        switch (node.tag) {
+            case 'expr':
+                return expr(node.expr)
             case 'let': {
-                const expr = this.expr(stmt.expr);
-                const binding = this.binding(stmt.binding)
-                this.initVar(binding, expr)
-                return null
+                const { index, type } = expr(node.expr)
+                vars.set(binding(node.binding), { index, type })
+                return null;
             }
-            case 'assign': {
-                if (stmt.target.tag === 'call' && stmt.target.args.length === 0) {
-                    this.callExpr(`${stmt.target.selector}:`, stmt.target.target, [stmt.expr])
+            case "assign":
+                if (node.target.tag === 'call' && node.target.args.length === 0) {
+                    expr({ tag: 'call', selector: `${node.target.selector}:`, target: node.target.target, args: [node.expr] })
+                    return null
+                } else {
+                    const { index, type } = expr(node.expr)
+                    vars.set(binding(node.target), { index, type })
                     return null
                 }
-                const expr = this.expr(stmt.expr);
-                const binding = this.binding(stmt.target)
-                this.updateVar(binding, expr)
-                return null
-            }
         }
-    }
-    expr(expr: Expr): number {
-        switch (expr.tag) {
-            case 'number':
-                return this.push({ tag: 'const', value: expr.value, type: TYPES.int })
-            case 'boolean':
-                return this.push({ tag: 'const', value: expr.value ? 1 : 0, type: TYPES.bool })
-            case 'string':
-                todo('strings')
-            case 'identifier':
-                return this.getVar(expr.value).index
-            case 'call':
-                return this.callExpr(expr.selector, expr.target, expr.args);
-            case 'if':
-                return this.ifExpr(expr.conds, expr.else)
-        }
-    }
-    ifExpr(conds: { cond: Expr, then: Stmt[] }[], else_: Stmt[]): number {
-        if (conds.length > 1) todo('else if');
-        const c = this.expr(conds[0].cond);
-        this.module.checkType(TYPES.bool, this.nodes[c].type);
-
-        const t = this.block(conds[0].then)?.expr ?? todo('void then/else')
-        const e = this.block(else_)?.expr ?? todo();
-        this.module.checkType(this.nodes[t].type, this.nodes[e].type);
-        return this.push({ tag: 'if', cond: c, then: t, else: e, type: this.nodes[t].type })
-    }
-    callExpr(selector: string, target: Expr, args: Expr[]): number {
-        if (selector === 'ref') {
-            const ref = this.expr(target);
-            const type = refType(this.nodes[ref].type);
-            return this.push({ tag: 'ref', ref, type })
-        }
-        const tgt = this.callTarget(target)
-        const argIds = args.map(arg => this.expr(arg));
-        let handler: Handler
-        switch (tgt.tag) {
-            case 'module':
-                handler = tgt.module.handlers.get(selector) ?? unknown('handler', selector)
-                break
-            case 'expr':
-                argIds.unshift(tgt.idx);
-                handler = this.nodes[tgt.idx].type.handlers.get(selector) ?? unknown('handler', selector)
-                break
-        }
-        for (const [i, paramType] of handler.paramTypes.entries()) {
-            const argType = this.nodes[argIds[i]].type;
-            this.module.checkType(paramType, argType)
-        }
-        let sync = false
-        switch (handler.tag) {
-            case 'primitive':
-                sync = handler.sync ?? false
-                break
-            // TODO: pure funcs
-            case 'func':
-                sync = true
-        }
-        const res = this.push({ tag: 'call', selector, handler, args: argIds, type: handler.returnType, sync })
-        return res
-    }
-    callTarget(target: Expr) {
-        if (target.tag === 'identifier') {
-            const module = this.module.modules.get(target.value);
-            if (module) return { tag: 'module', module } as const
-        }
-        const idx = this.expr(target);
-        const type = this.nodes[idx].type;
-        return { tag: 'expr', idx, type } as const
-    }
-    binding(binding: Expr): string {
-        if (binding.tag !== 'identifier') throw new Error('expected binding')
-        return binding.value
-    }
-
-    compile(): { bytes: Bytes, logBytes: LogBytes } {
-        // find refs
-        const refTaken = new Set<number>();
-        for (const node of this.nodes) {
-            if (node.tag === 'ref') {
-                refTaken.add(node.ref)
-            }
-        }
-
-        // get storage
-        let localsCount = 0;
-        let paramsCount = 0;
-        let stackOffset = 0;
-        for (const [idx, node] of this.nodes.entries()) {
-            if (typeSize(node.type) === 0) continue;
-            if (node.tag === 'param') {
-                const localidx = localsCount++;
-                paramsCount++;
-                node.storage = { tag: 'param', localidx }
-                continue
-            }
-            if (refTaken.has(idx)) {
-                const offset = stackOffset;
-                stackOffset += typeSize(node.type);
-                node.storage = { tag: 'memory', offset }
-                continue
-            }
-            if (node.tag === 'const') {
-                node.storage = { tag: 'const', value: node.value }
-                continue;
-            }
-
-            const localidx = localsCount++;
-            node.storage = { tag: 'local', localidx }
-        }
-
-        // write wasm
-        const bytes: LogBytes[] = []
-        bytes.push(this.wPrologue(stackOffset))
-
-        const get = (nodeIdx: number) => {
-            const node = this.nodes[nodeIdx]
-            if (!node.storage) return;
-            switch (node.storage.tag) {
-                case 'const':
-                    bytes.push(this.wConst(node.storage.value))
-                    break
-                case 'local':
-                case 'param':
-                    bytes.push(this.wGet(node.storage.localidx))
-                    break
-                case 'memory':
-                    bytes.push(this.wMemGet(node.storage.offset))
-                    break
-            }
-        }
-
-        for (const node of this.nodes) {
-            if (node.storage?.tag === 'const') continue;
-            if (node.storage?.tag === 'memory') {
-                bytes.push(this.wSP());
-            }
-            switch (node.tag) {
-                case 'void':
-                case 'param':
-                    break;
-                case 'const':
-                    bytes.push(this.wConst(node.value))
-                    break
-                case 'call':
-                    for (const arg of node.args) {
-                        get(arg)
-                    }
-                    bytes.push(this.wCall(node.handler))
-                    break
-                case 'ref':
-                    bytes.push(this.wRef(node.ref))
-                    break
-                case 'if':
-                    bytes.push(["if"])
-                    get(node.cond)
-                    bytes.push(["{", instr.if, blocktype.i32])
-                    get(node.then)
-                    bytes.push(["} else {", instr.else])
-                    get(node.else)
-                    bytes.push([instr.end, "}"])
-            }
-            if (node.storage?.tag === 'local') {
-                bytes.push(this.wSet(node.storage.localidx))
-            }
-            if (node.storage?.tag === 'memory') {
-                bytes.push(this.wMemStore(node.storage.offset))
-            }
-        }
-        get(this.returnNode)
-        bytes.push(this.wEpilogue(stackOffset), [instr.end])
-
-        return {
-            logBytes: bytes.flat(),
-            bytes: func(
-                [locals(localsCount - paramsCount, valtype.i32)],
-                bytes.flat().filter(b => typeof b === 'number')
-            )
-        }
-    }
-    wSP() {
-        return ['SP', instr.global.get, ...globalidx(this.module.globals.sp.index)]
-    }
-    wPrologue(stackOffset: number) {
-        if (!stackOffset) return []
-        return [
-            ...this.wSP(),
-            ...this.wConst(stackOffset),
-            instr.i32.sub,
-            instr.global.set, ...globalidx(this.module.globals.sp.index),
-        ]
-    }
-    wEpilogue(stackOffset: number) {
-        if (!stackOffset) return []
-        return [
-            ...this.wSP(),
-            ...this.wConst(stackOffset),
-            instr.i32.add,
-            instr.global.set, ...globalidx(this.module.globals.sp.index),
-        ]
-    }
-    wConst(value: number) {
-        return ['const', instr.i32.const, ...i32(value)]
-    }
-    wCall(handler: Handler) {
-        switch (handler.tag) {
-            case 'primitive':
-                return [handler.selector ?? '<op>', ...handler.bytes];
-            case 'func':
-                return [handler.selector ?? '<call>', instr.call, ...funcidx(handler.funcidx)]
-        }
-    }
-    wRef(ref: number) {
-        const refNode = this.nodes[ref]
-        if (refNode.storage?.tag !== 'memory') unreachable()
-        return [
-            "ref {",
-            ...this.wSP(),
-            ...this.wConst(refNode.storage.offset),
-            "+:", instr.i32.add,
-            "}"
-        ]
-    }
-    wTee(idx: number): LogBytes {
-        return ["tee", instr.local.tee, ...localidx(idx)]
-    }
-    wSet(idx: number): LogBytes {
-        return ["set", instr.local.set, ...localidx(idx)]
-    }
-    wGet(idx: number): LogBytes {
-        return ["get", instr.local.get, ...localidx(idx)]
-    }
-    wMemGet(offset: number): LogBytes {
-        return [
-            ...this.wSP(),
-            "load", instr.i32.load, ...memarg(0, offset)
-        ]
-    }
-    wMemStore(offset: number): LogBytes {
-        return ["store", instr.i32.store, ...memarg(0, offset)]
     }
 }
+
+function traverse(node: IR2, fn: (before: IR2, after: IR2) => IR2): IR2 {
+    switch (node.tag) {
+        case 'void':
+        case 'const':
+        case 'get':
+        case 'param':
+        case 'load':
+        case 'ref':
+            return fn(node, node)
+        case 'let':
+        case 'store':
+        case 'drop':
+            return fn(node, { ...node, value: fix(traverse(node.value.fix, fn)) })
+        case 'call':
+            return fn(node, { ...node, args: traverseArr(node.args, fn) })
+        case 'do':
+            return fn(node, { ...node, body: traverseArr(node.body, fn) })
+        case 'if':
+            return fn(node, {
+                tag: 'if', type: node.type, cond: fix(traverse(node.cond.fix, fn)),
+                then: traverseArr(node.then, fn), else: traverseArr(node.else, fn)
+            })
+    }
+}
+const traverseArr = (arr: { fix: IR2 }[], fn: (before: IR2, after: IR2) => IR2) =>
+    arr.map((n) => fix(traverse(n.fix, fn)))
+
+function countRefs(node: IR2): Set<number> {
+    const refs = new Set<number>()
+    traverse(node, (n) => {
+        if (n.tag === 'ref') refs.add(n.index)
+        return n
+    })
+    return refs
+}
+
+function preferLocals(node: IR2) {
+    const refTaken = countRefs(node);
+    return traverse(node, (_, node) => {
+        switch (node.tag) {
+            case 'load':
+                if (refTaken.has(node.index)) return node
+                return { tag: 'get', index: node.index, type: node.type, }
+            case 'store':
+                if (refTaken.has(node.index)) return node
+                // if (node.value.fix.tag === 'param') return { tag: 'void', type: TYPES.void, }
+                return { tag: 'let', index: node.index, value: node.value, type: TYPES.void, }
+            default:
+                return node
+        }
+    })
+}
+
+function indexLets(node: IR2) {
+    const letIndex = new Map<number, IR2>()
+    traverse(node, (node) => {
+        if (node.tag === 'let') letIndex.set(node.index, node.value.fix);
+        return node
+    })
+    return letIndex;
+}
+
+function inlineGets(node: IR2) {
+    const letIndex = indexLets(node);
+    return traverse(node, (_, node) => {
+        if (node.tag !== 'get') return node;
+        const src = letIndex.get(node.index);
+        if (!src) return node;
+        switch (src.tag) {
+            case 'const':
+            case 'param':
+            case 'ref':
+            case 'void':
+            case 'get':
+                return src
+            default:
+                // getCounts.set(node.index, ((getCounts.get(node.index) ?? 0) + 1))
+                return node
+        }
+    })
+}
+
+function countGets(node: IR2) {
+    const getCounts = new Map<number, number>()
+    traverse(node, (node) => {
+        if (node.tag === 'get') {
+            getCounts.set(node.index, ((getCounts.get(node.index) ?? 0) + 1))
+        }
+        return node
+    })
+    return getCounts;
+}
+
+function pruneUnusedLets(node: IR2) {
+    const getCounts = countGets(node)
+    return traverse(node, (_, node) => {
+        if (node.tag !== 'let') return node
+        // TODO: handle single uses, tee
+        if (getCounts.has(node.index)) return node
+        switch (node.value.fix.tag) {
+            case 'let':
+            case 'store':
+            case 'drop':
+                return node.value.fix
+            case 'call':
+            case 'if':
+            case 'do':
+                if (typeSize(node.type) === 0) return node.value.fix;
+                return { tag: 'drop', value: node.value, type: TYPES.void, }
+            default:
+                return { tag: 'void', type: TYPES.void, }
+        }
+    })
+}
+
+function assignMemory(node: IR2, paramCount: number) {
+    const usedMemory = new Map()
+    const usedLocals = new Map()
+    traverse(node, (node) => {
+        switch (node.tag) {
+            case 'store':
+                usedMemory.set(node.index, node.value.fix.type)
+                break
+            case 'let':
+                usedLocals.set(node.index, node.value.fix.type)
+                break
+        }
+        return node
+    })
+
+    const locals = new Map();
+    for (let i = 0; i < paramCount; i++) {
+        locals.set(i, i);
+    }
+    let nextLocal = paramCount;
+    for (const [idx, _] of usedLocals) {
+        locals.set(idx, nextLocal++);
+    }
+    const localsCount = nextLocal - paramCount;
+    const offsets = new Map();
+    let stackOffset = 0;
+    for (const [idx, type] of usedMemory) {
+        offsets.set(idx, stackOffset);
+        stackOffset += typeSize(type);
+    }
+    // console.log({ locals, offsets, localsCount, stackOffset })
+    return { locals, offsets, localsCount, stackOffset }
+}
+
+function pipe<T>(init: T, ...fns: ((t: T) => T)[]): T {
+    return fns.reduce((prev, fn) => fn(prev), init)
+}
+
+function compile2(
+    module: ModuleCompiler,
+    handler: Handler,
+    initNode: IR2,
+): { bytes: Bytes, logBytes: LogBytes } {
+    const node = pipe(
+        initNode,
+        preferLocals,
+        inlineGets,
+        pruneUnusedLets,
+    )
+
+    const paramCount = handler.paramTypes.length;
+    const { locals, offsets, localsCount, stackOffset } = assignMemory(node, paramCount);
+
+    const SP = [instr.global.get, ...globalidx(module.globals.sp.index)]
+
+    function wasm(node: IR2): LogBytes {
+        switch (node.tag) {
+            case 'void':
+                return []
+            case 'const':
+                return [`${node.value}`, instr.i32.const, ...i32(node.value)]
+            case 'get':
+            case 'param':
+                if (typeSize(node.type) === 0) { return [] }
+                return [`%${node.index}`, instr.local.get, ...localidx(locals.get(node.index))]
+            case 'ref':
+                return [`ref %${node.index}`, ...SP, instr.i32.const, ...i32(offsets.get(node.index)), instr.i32.add]
+            case 'load':
+                if (typeSize(node.type) === 0) { return [] }
+                return [`load %${node.index}`, ...SP, instr.i32.load, ...memarg(0, offsets.get(node.index))]
+            case 'let':
+                if (typeSize(node.value.fix.type) === 0) { return [...wasm(node.value.fix), ';'] }
+                return [
+                    `%${node.index} = `, ...wasm(node.value.fix), ";",
+                    instr.local.set, ...localidx(locals.get(node.index))
+                ]
+            case 'store':
+                if (typeSize(node.value.fix.type) === 0) { return [...wasm(node.value.fix), ';'] }
+                return [
+                    `store %${node.index}`, ...SP, "=", ...wasm(node.value.fix), ";",
+                    instr.i32.store, ...memarg(0, offsets.get(node.index)),
+                ]
+            case 'drop':
+                return [`drop {`, ...wasm(node.value.fix), "}", instr.drop]
+            case 'call':
+                return [
+                    `call ${node.handler.selector} (`, ...node.args.flatMap(n => wasm(n.fix)), ')',
+                    ...(node.handler.tag === 'primitive'
+                        ? node.handler.bytes
+                        : [instr.call, ...funcidx(node.handler.funcidx)])
+                ]
+            case 'do':
+                return ['{', ...node.body.flatMap(n => wasm(n.fix)), '}']
+            case 'if':
+                return [
+                    `if`, ...wasm(node.cond.fix), '{',
+                    ...node.then.flatMap(n => wasm(n.fix)),
+                    `} else`, instr.else, `{`,
+                    ...node.else.flatMap(n => wasm(n.fix)),
+                    `}`, instr.end,
+                ]
+        }
+    }
+
+    const bytes = [
+        ...(stackOffset ? [
+            ...SP, instr.i32.const, ...i32(stackOffset), instr.i32.sub,
+            instr.global.set, ...globalidx(module.globals.sp.index),
+        ] : []),
+        ...wasm(node),
+        ...(stackOffset ? [
+            ...SP, instr.i32.const, ...i32(stackOffset), instr.i32.add,
+            instr.global.set, ...globalidx(module.globals.sp.index),
+        ] : []),
+        instr.end,
+    ]
+
+    return {
+        logBytes: bytes,
+        bytes: func(
+            [locals_(localsCount, valtype.i32)],
+            bytes.filter(b => typeof b === 'number')
+        )
+    }
+}
+
 
 export function compile(module: ASTModule) {
     return Uint8Array.from(new ModuleCompiler().compile(module))

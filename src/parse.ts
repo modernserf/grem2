@@ -11,7 +11,7 @@ type Token = TokenInfo & (
 )
 type TokenOf<T extends Token["tag"]> = Token & { tag: T }
 
-const keywords = new Set(["let", "module", "else", "if", "end", "on", "true", "false"])
+const keywords = new Set(["let", "module", "else", "if", "end", "on", "true", "false", "do"])
 
 export class Lexer {
     indents: number[] = [0];
@@ -89,6 +89,7 @@ export type Expr =
     | { tag: 'identifier', value: string }
     | { tag: 'call', target: Expr, selector: string, args: Expr[] }
     | { tag: 'if', conds: { cond: Expr, then: Stmt[] }[], else: Stmt[] }
+    | { tag: 'do', block: Stmt[] }
 export type Module =
     | { tag: 'module', name: Expr, body: Decl[] }
 
@@ -174,13 +175,21 @@ export class Parser {
             conds.push({ cond, then })
         }
     }
+    doExpr(): Expr | null {
+        if (!this.kw('do')) return null;
+        this.kwExn(":");
+        const block = this.block();
+        this.kwExn('end');
+        return { tag: 'do', block }
+    }
     baseExpr(): Expr | null {
-        return this.parenExpr()
-            ?? this.identifierExpr()
+        return this.identifierExpr()
             ?? this.numExpr()
             ?? this.boolExpr()
             ?? this.stringExpr()
+            ?? this.parenExpr()
             ?? this.ifExpr()
+            ?? this.doExpr()
             ?? null
     }
     selectorPart(): string {
