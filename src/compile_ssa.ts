@@ -199,11 +199,7 @@ export class ModuleCompiler {
 
 type IRNode = {
     type: Type,
-    usedBy: number[],
     sync?: boolean,
-    visited?: boolean,
-    initialized?: boolean,
-    aliasedBy?: number[],
     storage?: Storage,
 } & (
         | { tag: 'const', value: number }
@@ -215,7 +211,9 @@ type IRNode = {
         // | { tag: 'phi', left: number, right: number }
     )
 type Storage =
+    | { tag: 'const', value: number }
     | { tag: 'local', localidx: number }
+    | { tag: 'param', localidx: number }
     | { tag: 'memory', offset: number }
 
 type Var = { index: number; type: Type }
@@ -224,17 +222,15 @@ type LogBytes = Array<number | string>;
 
 export class HandlerCompiler {
     nodes: IRNode[] = []
+    returnNode = 0;
     vars: Map<string, Var> = new Map();
     module: ModuleCompiler;
     constructor(module: ModuleCompiler) {
         this.module = module;
     }
-    syncOrder: number[] = []
-    returnNode = 0;
-    push(node: Partial<IRNode>): number {
+    push(node: IRNode): number {
         const index = this.nodes.length;
-        this.nodes.push({ usedBy: [], ...node, } as IRNode)
-        if (node.sync) this.syncOrder.push(index)
+        this.nodes.push(node)
         return index
     }
     getVar(name: string): Var {
@@ -259,9 +255,10 @@ export class HandlerCompiler {
 
         const returnValue = this.block(body);
         if (returnValue) {
-            if (this.syncOrder.at(-1) === returnValue.expr) this.syncOrder.pop();
+            this.module.checkType(handler.returnType, this.nodes[returnValue.expr].type);
             this.returnNode = returnValue.expr
         } else {
+            this.module.checkType(handler.returnType, TYPES.void);
             this.returnNode = this.push({ tag: 'void', type: TYPES.void, sync: true })
         }
     }
@@ -369,100 +366,129 @@ export class HandlerCompiler {
         if (binding.tag !== 'identifier') throw new Error('expected binding')
         return binding.value
     }
-    checkUsage() {
-        const queue = this.nodes.flatMap((node, i) => node.sync ? [i] : []);
-        queue.push(this.returnNode);
-        const use = (parent: number, ...nodes: number[]) => {
-            for (const n of nodes) {
-                this.nodes[n].usedBy.push(parent);
-                queue.push(n)
+
+    compile(): { bytes: Bytes, logBytes: LogBytes } {
+        // find refs
+        const refTaken = new Set<number>();
+        for (const node of this.nodes) {
+            if (node.tag === 'ref') {
+                refTaken.add(node.ref)
             }
         }
-        while (queue.length) {
-            const idx = queue.shift()!;
-            const node = this.nodes[idx];
-            if (node.visited) continue
-            node.visited = true
-            switch (node.tag) {
+
+        // get storage
+        let localsCount = 0;
+        let paramsCount = 0;
+        let stackOffset = 0;
+        for (const [idx, node] of this.nodes.entries()) {
+            if (typeSize(node.type) === 0) continue;
+            if (node.tag === 'param') {
+                const localidx = localsCount++;
+                paramsCount++;
+                node.storage = { tag: 'param', localidx }
+                continue
+            }
+            if (refTaken.has(idx)) {
+                const offset = stackOffset;
+                stackOffset += typeSize(node.type);
+                node.storage = { tag: 'memory', offset }
+                continue
+            }
+            if (node.tag === 'const') {
+                node.storage = { tag: 'const', value: node.value }
+                continue;
+            }
+
+            const localidx = localsCount++;
+            node.storage = { tag: 'local', localidx }
+        }
+
+        // write wasm
+        const bytes: LogBytes[] = []
+        bytes.push(this.wPrologue(stackOffset))
+
+        const get = (nodeIdx: number) => {
+            const node = this.nodes[nodeIdx]
+            if (!node.storage) return;
+            switch (node.storage.tag) {
                 case 'const':
-                case 'param':
+                    bytes.push(this.wConst(node.storage.value))
                     break
-                case 'ref':
-                    (this.nodes[node.ref].aliasedBy ??= []).push(idx);
-                    use(idx, node.ref)
+                case 'local':
+                case 'param':
+                    bytes.push(this.wGet(node.storage.localidx))
+                    break
+                case 'memory':
+                    bytes.push(this.wMemGet(node.storage.offset))
+                    break
+            }
+        }
+
+        for (const node of this.nodes) {
+            if (node.storage?.tag === 'const') continue;
+            if (node.storage?.tag === 'memory') {
+                bytes.push(this.wSP());
+            }
+            switch (node.tag) {
+                case 'void':
+                case 'param':
+                    break;
+                case 'const':
+                    bytes.push(this.wConst(node.value))
                     break
                 case 'call':
-                    use(idx, ...node.args)
+                    for (const arg of node.args) {
+                        get(arg)
+                    }
+                    bytes.push(this.wCall(node.handler))
+                    break
+                case 'ref':
+                    bytes.push(this.wRef(node.ref))
                     break
                 case 'if':
-                    use(idx, node.cond, node.then, node.else)
-                    break
+                    bytes.push(["if"])
+                    get(node.cond)
+                    bytes.push(["{", instr.if, blocktype.i32])
+                    get(node.then)
+                    bytes.push(["} else {", instr.else])
+                    get(node.else)
+                    bytes.push([instr.end, "}"])
+            }
+            if (node.storage?.tag === 'local') {
+                bytes.push(this.wSet(node.storage.localidx))
+            }
+            if (node.storage?.tag === 'memory') {
+                bytes.push(this.wMemStore(node.storage.offset))
             }
         }
-    }
-    localsCount = 0;
-    stackOffset = 0;
-    swapLocalIdx = -1;
-    buildStorage() {
-        for (const node of this.nodes) {
-            // TODO: handle ref of value param 
-            if (node.tag === 'param') {
-                const localidx = this.localsCount++;
-                node.initialized = true
-                node.storage = { tag: 'local', localidx }
-            } else if (node.aliasedBy?.length) {
-                const offset = this.stackOffset;
-                this.stackOffset += typeSize(node.type)
-                node.storage = { tag: 'memory', offset }
-            } else if (node.usedBy.length > 1 && node.tag !== 'const') {
-                const localidx = this.localsCount++;
-                node.storage = { tag: 'local', localidx }
-            }
-        }
-        this.swapLocalIdx = this.localsCount++;
-    }
-    compileLog: any = [];
-    compile(): { bytes: Bytes, logBytes: LogBytes } {
-        this.checkUsage();
-        this.buildStorage();
-        const bytes: LogBytes[] = []
-        for (const i of this.syncOrder) {
-            const node = this.nodes[i]
-            if (node.usedBy.length === 0) {
-                bytes.push(this.wExpr(i), [';'])
-            }
-        }
-        bytes.push(['return'], this.wExpr(this.returnNode))
+        get(this.returnNode)
+        bytes.push(this.wEpilogue(stackOffset), [instr.end])
+
         return {
             logBytes: bytes.flat(),
             bytes: func(
-                [locals(this.localsCount, valtype.i32)],
-                [
-                    ...this.wPrologue(),
-                    ...bytes.flat(),
-                    ...this.wEpilogue(),
-                    instr.end,
-                ].filter(b => typeof b === 'number')
+                [locals(localsCount - paramsCount, valtype.i32)],
+                bytes.flat().filter(b => typeof b === 'number')
             )
         }
     }
     wSP() {
-        return ['SP', instr.global.get, ...globalidx(this.module.globals.sp.index),]
+        return ['SP', instr.global.get, ...globalidx(this.module.globals.sp.index)]
     }
-    wPrologue() {
-        if (!this.stackOffset) return []
+    wPrologue(stackOffset: number) {
+        if (!stackOffset) return []
         return [
             ...this.wSP(),
-            ...this.wConst(this.stackOffset),
+            ...this.wConst(stackOffset),
             instr.i32.sub,
             instr.global.set, ...globalidx(this.module.globals.sp.index),
         ]
     }
-    wEpilogue() {
-        if (!this.stackOffset) return []
+    wEpilogue(stackOffset: number) {
+        if (!stackOffset) return []
         return [
             ...this.wSP(),
-            ...this.wConst(this.stackOffset),
+            ...this.wConst(stackOffset),
             instr.i32.add,
             instr.global.set, ...globalidx(this.module.globals.sp.index),
         ]
@@ -478,28 +504,6 @@ export class HandlerCompiler {
                 return [handler.selector ?? '<call>', instr.call, ...funcidx(handler.funcidx)]
         }
     }
-    wIf(cond: number, then: number, else_: number) {
-        return [
-            ...this.wExpr(cond),
-            "if", instr.if, blocktype.i32,
-            ...this.wExpr(then),
-            "else", instr.else,
-            ...this.wExpr(else_),
-            "end", instr.end,
-        ]
-    }
-    wRefInit(ref: number) {
-        const refNode = this.nodes[ref]
-        if (refNode.storage?.tag !== 'memory') unreachable()
-
-        if (refNode.initialized) return []
-        refNode.initialized = true;
-        return [
-            ...this.wSP(),
-            ...this.wExprInner(ref),
-            ...this.wMemStore(refNode.storage.offset),
-        ]
-    }
     wRef(ref: number) {
         const refNode = this.nodes[ref]
         if (refNode.storage?.tag !== 'memory') unreachable()
@@ -511,28 +515,11 @@ export class HandlerCompiler {
             "}"
         ]
     }
-
-    wExprInner(idx: number): LogBytes {
-        const node = this.nodes[idx];
-        switch (node.tag) {
-            case 'param': return unreachable()
-            case "void":
-                return []
-            case 'const':
-                return this.wConst(node.value)
-            case 'call':
-                return node.args.flatMap(arg => this.wExpr(arg)).concat(this.wCall(node.handler))
-            case 'ref':
-                return [
-                    ...this.wRefInit(node.ref),
-                    ...this.wRef(node.ref),
-                ]
-            case 'if':
-                return this.wIf(node.cond, node.then, node.else)
-        }
-    }
     wTee(idx: number): LogBytes {
         return ["tee", instr.local.tee, ...localidx(idx)]
+    }
+    wSet(idx: number): LogBytes {
+        return ["set", instr.local.set, ...localidx(idx)]
     }
     wGet(idx: number): LogBytes {
         return ["get", instr.local.get, ...localidx(idx)]
@@ -545,40 +532,6 @@ export class HandlerCompiler {
     }
     wMemStore(offset: number): LogBytes {
         return ["store", instr.i32.store, ...memarg(0, offset)]
-    }
-    wExpr(idx: number): LogBytes {
-        const node = this.nodes[idx];
-        const wasInitialized = node.initialized;
-        node.initialized = true;
-        if (node.storage?.tag === 'local') {
-            if (!wasInitialized) {
-                return [
-                    ...this.wExprInner(idx),
-                    ...this.wTee(node.storage.localidx)
-                ]
-            }
-            return this.wGet(node.storage.localidx)
-        }
-        if (node.storage?.tag === 'memory') {
-            if (!wasInitialized) {
-                return [
-                    "memory tee {",
-                    ...this.wSP(),
-                    ...this.wExprInner(idx),
-                    ...this.wTee(this.swapLocalIdx),
-                    ...this.wMemStore(node.storage.offset),
-                    ...this.wGet(this.swapLocalIdx),
-                    "}"
-                ]
-            }
-            return this.wMemGet(node.storage.offset)
-        }
-        if (node.usedBy.length === 0 && this.returnNode !== idx) {
-            const drop = node.type.valtype ? ["drop", instr.drop] : [];
-            return [...this.wExprInner(idx), ...drop]
-        }
-
-        return this.wExprInner(idx)
     }
 }
 

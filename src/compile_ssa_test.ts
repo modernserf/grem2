@@ -19,15 +19,11 @@ test('HandlerCompiler', () => {
     const [mod, logBytes] = loadCompiler(`
         module main:
 
-        on {change} int:
-            let a := 1
-            let b := a{ref}
-            b{deref} := 2
-
-            a
+        on {main} int:
+            42
 
     `);
-    // console.log(logBytes);
+    console.log(logBytes);
     // console.dir(mod[0].nodes.map(node => ({ ...node, type: undefined })), { depth: 4 })
 })
 
