@@ -1,36 +1,43 @@
 import test from "node:test";
 import assert from "assert/strict";
 import { parse } from './parse.ts'
-import { compile, ModuleCompiler } from './compile_ssa.ts';
+import { compile, ModuleCompiler, printIR2 } from './compile_ssa.ts';
+import type { IR2, LogBytes } from './compile_ssa.ts'
 
 function loadMod(src: string) {
-    const mod = new WebAssembly.Module(compile(parse((src))));
-    const importObj: WebAssembly.Imports = {}
-    return new WebAssembly.Instance(mod, importObj).exports as any;
+    const ast = parse(src);
+    const mc = new ModuleCompiler()
+    const mod = mc.compile(ast);
+
+    const print = () => {
+        // printCompiledHandlers(mc.compiledHandlers)
+        printLogBytes(mc.logBytes)
+    }
+
+    try {
+        const importObj: WebAssembly.Imports = {}
+        const instance = new WebAssembly.Instance(
+            new WebAssembly.Module(Uint8Array.from(mod)),
+            importObj
+        ).exports as any;
+        return { ...instance, __print: print }
+    } catch (e) {
+        print()
+        throw e
+    }
 }
 
-test('HandlerCompiler', () => {
-    const loadCompiler = (src: string) => {
-        const ast = parse(src);
-        const mc = new ModuleCompiler()
-        mc.compile(ast);
-        return [mc.compiledHandlers, mc.logBytes] as const
+function printLogBytes(logBytes: LogBytes[]) {
+    for (const b of logBytes) {
+        console.log(b.filter(t => typeof t === 'string').join(' ').replace(/;/g, ';\n'))
     }
-    const [mod, logBytes] = loadCompiler(`
-        module main:
-        
-        on {inc: n int} int:
-            n + 1
+}
 
-    `);
-    // console.dir(
-    //     mod.map(m => ({...m, type: undefined, body: m.body.map(b => b.fix).map(b => ({ ...b, type: undefined})) })), 
-    //     { depth: 5});
-    // console.log(logBytes)
-    console.log(logBytes.map(b => b.filter(t => typeof t === 'string').join(' ').replace(/;/g, ';\n')));
-    // console.dir(mod[0].nodes.map(node => ({ ...node, type: undefined })), { depth: 4 })
-})
-
+function printCompiledHandlers(compiledHandlers: IR2[]) {
+    for (const h of compiledHandlers) {
+        console.log(printIR2(h))
+    }
+}
 
 test('constants', () => {
     const mod = loadMod(`
@@ -157,7 +164,7 @@ test('bools', () => {
     assert.throws(() => { mod.throws() })
 })
 
-test.skip('blocks', () => {
+test('blocks', () => {
     const mod = loadMod(`
         module main:
         
@@ -179,7 +186,7 @@ test.skip('blocks', () => {
     assert.deepEqual(mod.modify(), 3)
 })
 
-test.skip('cond', () => {
+test('cond', () => {
     const mod = loadMod(`
         module main:
         
@@ -191,6 +198,21 @@ test.skip('cond', () => {
             else:
                 5
             end
+
+        on {phi: a int} int:
+            let b := 2
+            let c := 3
+            if a > 2:
+                b := 4
+            else:
+                b := 5
+                c := 6
+            end
+            b + c
+
     `)
+    mod.__print()
     assert.deepEqual(mod.cond(), 10, 'cond')
+    assert.deepEqual(mod["phi:"](1), 11, 'phi if')
+    assert.deepEqual(mod["phi:"](10), 7, 'phi else')
 })

@@ -1,5 +1,9 @@
 import type { Module as ASTModule, Decl, Expr, Param, Stmt } from "./parse.ts";
-import { blocktype, code, codesec, export_, exportdesc, exportsec, func, funcidx, funcsec, functype, global, globalidx, globalsec, globaltype, i32, instr, limits, localidx, locals as locals_, mem, memarg, memsec, memtype, module, mut, typeidx, typesec, valtype } from "./wasm.ts"
+import {
+    blocktype, code, codesec, export_, exportdesc, exportsec, func, funcidx, funcsec, functype, global, globalidx,
+    globalsec, globaltype, i32, instr, limits, localidx, locals as locals_, mem, memarg, memsec, memtype, module, mut,
+    typeidx, typesec, valtype,
+} from "./wasm.ts"
 import type { Bytes } from './wasm.ts';
 
 function unreachable(): never {
@@ -16,13 +20,13 @@ function expected(expected: string, received: string): never {
 }
 
 type Type =
-    | { tag: 'primitive', handlers: Map<string, Handler>, valtype?: number }
+    | { tag: 'primitive', name: string, handlers: Map<string, Handler>, valtype?: number }
     | { tag: 'ref', type: Type, handlers: Map<string, Handler>, valtype: number }
 
 const TYPES: Record<string, Type & { tag: 'primitive' }> = {
-    void: { tag: 'primitive', handlers: new Map() },
-    int: { tag: 'primitive', handlers: new Map(), valtype: valtype.i32 },
-    bool: { tag: 'primitive', handlers: new Map(), valtype: valtype.i32 },
+    void: { tag: 'primitive', name: 'void', handlers: new Map() },
+    int: { tag: 'primitive', name: 'int', handlers: new Map(), valtype: valtype.i32 },
+    bool: { tag: 'primitive', name: 'bool', handlers: new Map(), valtype: valtype.i32 },
 }
 TYPES.int.handlers = new Map([
     ["+:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.add] }],
@@ -62,6 +66,9 @@ function refType(type: Type): Type {
 }
 function typeSize(type: Type): number {
     return { [valtype.i32]: 4 }[type.valtype!] ?? 0
+}
+function blocktypeOf(type: Type): number {
+    return type.valtype ?? blocktype.empty
 }
 
 type Handler = { paramTypes: Type[], returnType: Type, selector?: string } & (
@@ -198,31 +205,114 @@ export class ModuleCompiler {
     }
 };
 
-type Var = { index: number; type: Type }
 
-type LogBytes = Array<number | string>;
+export type LogBytes = Array<number | string>;
+
+type BlockIndex = number
+type BlockOf<T> = { type: Type, block: T[], index: BlockIndex }
 
 type IR2Of<T> = { type: Type } & (
     | { tag: 'void' }
     | { tag: 'const', value: number }
-    | { tag: 'get', index: number }
-    | { tag: 'param', index: number }
-    | { tag: 'ref', index: number }
-    | { tag: 'load', index: number }
-    | { tag: 'let', index: number, value: T }
-    | { tag: 'store', index: number, value: T }
+    | { tag: 'get', index: VarIndex }
+    | { tag: 'param', index: VarIndex }
+    | { tag: 'ref', index: VarIndex }
+    | { tag: 'load', index: VarIndex }
+    | { tag: 'let', index: VarIndex, value: T }
+    | { tag: 'store', index: VarIndex, value: T }
     | { tag: 'drop', value: T }
     | { tag: 'call', handler: Handler, args: T[] }
-    | { tag: 'do', body: T[] }
-    | { tag: 'if', cond: T, then: T[], else: T[] }
+    | { tag: 'do', body: BlockOf<T> }
+    | { tag: 'if', cond: T, then: BlockOf<T>, else: BlockOf<T> }
 )
 
-type IR2 = IR2Of<{ fix: IR2 }>
+export type IR2 = IR2Of<{ fix: IR2 }>
+type Block = BlockOf<{ fix: IR2 }>
 const fix = <T>(n: T) => ({ fix: n })
 
-function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]) {
+function typeName(t: Type): string {
+    switch (t.tag) {
+        case 'primitive':
+            return t.name
+        case 'ref':
+            return `ref ${typeName(t.type)}`
+    }
+}
+
+function printIR2Block(block: Block): string {
+    return `{\n${block.block.map(n => printIR2(n.fix) + ";\n").join("")}}`
+}
+
+export function printIR2(node: IR2): string {
+    switch (node.tag) {
+        case 'void':
+            return `void`
+        case 'const':
+            return `${node.value}`
+        case 'get':
+        case 'param':
+            return `%${node.index}`
+        case 'ref':
+            return `ref ${printIR2}`
+        case 'load':
+            return `load %${node.index}`
+        case 'let':
+            return `%${node.index} = ${printIR2(node.value.fix)}`
+        case 'store':
+            return `store %${node.index} = ${printIR2(node.value.fix)}`
+        case 'drop':
+            return `drop ${printIR2(node)}`
+        case 'call':
+            return `call ${node.handler.selector ?? `<fn>`} (${node.args.map(n => printIR2(n.fix)).join(", ")})`
+        case 'do':
+            return printIR2Block(node.body)
+        case 'if':
+            return `if ${printIR2(node.cond.fix)} ${printIR2Block(node.then)} else ${printIR2Block(node.else)}`
+    }
+}
+
+type VarIndex = number;
+type Var = { index: VarIndex; type: Type, block: BlockIndex }
+type VarChange = { prev: Var, next: Var }
+type ScopeFrame = { vars: Map<string, Var>, block: BlockIndex, changes: Map<string, VarChange> }
+class Scope {
+    frames: ScopeFrame[] = [];
+    blockCounter = 0;
+    push() {
+        this.frames.push({ vars: new Map(), block: this.blockCounter++, changes: new Map() })
+    }
+    pop(): ScopeFrame {
+        return this.frames.pop() ?? unreachable()
+    }
+    let(name: string, index: VarIndex, type: Type) {
+        const v = { type, index, block: this.top().block }
+        this.top().vars.set(name, v)
+        return v
+    }
+    get(name: string): Var {
+        for (let i = this.frames.length - 1; i >= 0; i--) {
+            const res = this.frames[i].vars.get(name)
+            if (res) return res
+        }
+        unknown('var', name)
+    }
+    assign(name: string, index: VarIndex) {
+        const prev = this.get(name)
+        const next = this.let(name, index, prev.type)
+        if (prev.block !== next.block) {
+            this.top().changes.set(name, { prev, next })
+        }
+        return next
+    }
+    top(): ScopeFrame {
+        return this.frames.at(-1) ?? unreachable()
+    }
+}
+
+function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]): IR2 {
     const load = (idx: number, type: Type) => ({ tag: 'load', index: idx, type }) as const
-    const vars = new Map<string, Var>()
+    const scope = new Scope();
+    scope.push();
 
     let currentBlock: IR2[] = []
     let counter = params.length;
@@ -231,33 +321,30 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
         currentBlock.push({ tag: 'store', index, value: fix(value), type: TYPES.void })
         return index
     }
-    function block(nodes: Stmt[]): IR2 & { tag: 'do' } {
+    function block(nodes: Stmt[], params: Param[] = []): Block & { changes: Map<string, VarChange> } {
         const parentBlock = currentBlock;
+        scope.push();
         currentBlock = [];
+        for (const [i, param] of params.entries()) {
+            const type = handler.paramTypes[i];
+            const index = store({ tag: 'param', index: i, type })
+            scope.let(binding(param.binding), index, type)
+        }
         let res = null
         for (const node of nodes) {
             res = stmt(node)
         }
         if (res) currentBlock.push(load(res.index, res.type))
+        const s = scope.pop();
         const resultBlock = currentBlock;
         currentBlock = parentBlock;
-        return { tag: 'do', body: resultBlock.map(fix), type: res?.type ?? TYPES.void }
+        return { block: resultBlock.map(fix), type: res?.type ?? TYPES.void, index: s.block, changes: s.changes }
     }
     const tee = (value: IR2) => load(store(value), value.type)
 
-    for (const [i, param] of params.entries()) {
-        const type = handler.paramTypes[i];
-        const index = store({ tag: 'param', index: i, type })
-        vars.set(binding(param.binding), { index, type })
-        console.log('set param', index)
-    }
-    const paramBlock = currentBlock;
-
-    const rootBlock = block(body);
-    rootBlock.body = [...paramBlock, ...rootBlock.body.map(b => b.fix)].map(fix)
+    const rootBlock = block(body, params);
     module.checkType(handler.returnType, rootBlock.type);
-    return rootBlock;
-
+    return { tag: 'do', body: rootBlock, type: rootBlock.type };
 
     function callTarget(target: Expr) {
         if (target.tag === 'identifier') {
@@ -277,7 +364,7 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
             case 'boolean':
                 return tee({ tag: "const", value: node.value ? 1 : 0, type: TYPES.bool })
             case 'identifier': {
-                const v = vars.get(node.value) ?? unknown('var', node.value);
+                const v = scope.get(node.value)
                 return load(v.index, v.type)
             }
             case 'call': {
@@ -304,9 +391,39 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                 }
                 return tee({ tag: 'call', handler, args: args.map(fix), type: handler.returnType })
             }
-            case 'do':
-            case 'if':
-                todo()
+            case 'do': {
+                const res = block(node.block)
+                for (const [name, { next }] of res.changes) {
+                    scope.assign(name, next.index)
+                }
+                return tee({ tag: 'do', type: res.type, body: res })
+            }
+            case 'if': {
+                if (node.conds.length > 1) todo()
+                const c = expr(node.conds[0].cond)
+                module.checkType(TYPES.bool, c.type)
+                const t = block(node.conds[0].then)
+                const e = block(node.else)
+                module.checkType(t.type, e.type)
+                const changeKeys = new Set([...t.changes.keys(), ...e.changes.keys()])
+
+                for (const k of changeKeys) {
+                    const left = t.changes.get(k)?.next! ?? scope.get(k)
+                    const right = e.changes.get(k)?.next! ?? scope.get(k)
+                    const next = counter++
+                    t.block.push(fix({
+                        tag: 'store', type: TYPES.void, index: next,
+                        value: fix({ tag: 'load', type: left.type, index: left.index })
+                    }))
+                    e.block.push(fix({
+                        tag: 'store', type: TYPES.void, index: next,
+                        value: fix({ tag: 'load', type: right.type, index: right.index })
+                    }))
+                    scope.assign(k, next)
+                }
+                return tee({ tag: 'if', cond: fix(c), then: t, else: e, type: t.type })
+            }
+
         }
     }
 
@@ -321,7 +438,7 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                 return expr(node.expr)
             case 'let': {
                 const { index, type } = expr(node.expr)
-                vars.set(binding(node.binding), { index, type })
+                scope.let(binding(node.binding), index, type)
                 return null;
             }
             case "assign":
@@ -330,7 +447,8 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                     return null
                 } else {
                     const { index, type } = expr(node.expr)
-                    vars.set(binding(node.target), { index, type })
+                    const res = scope.assign(binding(node.target), index)
+                    module.checkType(res.type, type)
                     return null
                 }
         }
@@ -353,13 +471,16 @@ function traverse(node: IR2, fn: (before: IR2, after: IR2) => IR2): IR2 {
         case 'call':
             return fn(node, { ...node, args: traverseArr(node.args, fn) })
         case 'do':
-            return fn(node, { ...node, body: traverseArr(node.body, fn) })
+            return fn(node, { ...node, body: traverseBlock(node.body, fn) })
         case 'if':
             return fn(node, {
                 tag: 'if', type: node.type, cond: fix(traverse(node.cond.fix, fn)),
-                then: traverseArr(node.then, fn), else: traverseArr(node.else, fn)
+                then: traverseBlock(node.then, fn), else: traverseBlock(node.else, fn),
             })
     }
+}
+const traverseBlock = (block: Block, fn: (before: IR2, after: IR2) => IR2): Block => {
+    return { ...block, block: block.block.map(n => fix(traverse(n.fix, fn))) }
 }
 const traverseArr = (arr: { fix: IR2 }[], fn: (before: IR2, after: IR2) => IR2) =>
     arr.map((n) => fix(traverse(n.fix, fn)))
@@ -391,9 +512,14 @@ function preferLocals(node: IR2) {
 }
 
 function indexLets(node: IR2) {
-    const letIndex = new Map<number, IR2>()
+    const letIndex = new Map<number, IR2 | { tag: 'phi' }>()
     traverse(node, (node) => {
-        if (node.tag === 'let') letIndex.set(node.index, node.value.fix);
+        if (node.tag !== 'let') return node
+        if (letIndex.has(node.index)) {
+            letIndex.set(node.index, { tag: 'phi' })
+        } else {
+            letIndex.set(node.index, node.value.fix);
+        }
         return node
     })
     return letIndex;
@@ -413,7 +539,6 @@ function inlineGets(node: IR2) {
             case 'get':
                 return src
             default:
-                // getCounts.set(node.index, ((getCounts.get(node.index) ?? 0) + 1))
                 return node
         }
     })
@@ -482,7 +607,6 @@ function assignMemory(node: IR2, paramCount: number) {
         offsets.set(idx, stackOffset);
         stackOffset += typeSize(type);
     }
-    // console.log({ locals, offsets, localsCount, stackOffset })
     return { locals, offsets, localsCount, stackOffset }
 }
 
@@ -544,15 +668,19 @@ function compile2(
                         : [instr.call, ...funcidx(node.handler.funcidx)])
                 ]
             case 'do':
-                return ['{', ...node.body.flatMap(n => wasm(n.fix)), '}']
+                return ['{', ...wasmBlock(node.body), '}']
             case 'if':
                 return [
-                    `if`, ...wasm(node.cond.fix), '{',
-                    ...node.then.flatMap(n => wasm(n.fix)),
+                    `if`, ...wasm(node.cond.fix), instr.if, blocktypeOf(node.type), '{',
+                    ...wasmBlock(node.then),
                     `} else`, instr.else, `{`,
-                    ...node.else.flatMap(n => wasm(n.fix)),
+                    ...wasmBlock(node.else),
                     `}`, instr.end,
                 ]
+        }
+
+        function wasmBlock(block: Block): LogBytes {
+            return block.block.flatMap(n => wasm(n.fix))
         }
     }
 
