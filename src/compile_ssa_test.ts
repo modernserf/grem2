@@ -211,8 +211,35 @@ test('cond', () => {
             b + c
 
     `)
-    mod.__print()
     assert.deepEqual(mod.cond(), 10, 'cond')
     assert.deepEqual(mod["phi:"](1), 11, 'phi if')
     assert.deepEqual(mod["phi:"](10), 7, 'phi else')
+})
+
+test('while', () => {
+    const mod = loadMod(`
+        module main:
+        
+        on {factorial: n int} int:
+            let count := 1
+            let product := 1
+            while count <= n:
+                product := product * count
+                count := count + 1
+            end
+            product
+
+        on {factorial recursive: n int} int:
+            if n == 1:
+                n
+            else:
+                n * main{factorial recursive: n - 1}
+            end
+    `)
+    assert.deepEqual(mod["factorial:"](2), 2)
+    assert.deepEqual(mod["factorial:"](3), 6)
+    assert.deepEqual(mod["factorial:"](4), 24)
+    assert.deepEqual(mod["factorial:"](5), 120)
+
+    assert.deepEqual(mod["factorial recursive:"](5), 120)
 })

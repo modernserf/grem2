@@ -11,7 +11,7 @@ type Token = TokenInfo & (
 )
 type TokenOf<T extends Token["tag"]> = Token & { tag: T }
 
-const keywords = new Set(["let", "module", "else", "if", "end", "on", "true", "false", "do"])
+const keywords = new Set(["let", "module", "else", "if", "end", "on", "true", "false", "do", "while"])
 
 export class Lexer {
     indents: number[] = [0];
@@ -81,6 +81,7 @@ export type Stmt =
     | { tag: 'expr', expr: Expr }
     | { tag: 'let', binding: Expr, expr: Expr }
     | { tag: 'assign', target: Expr, expr: Expr }
+    | { tag: 'while', cond: Expr, body: Stmt[] }
 
 export type Expr =
     | { tag: 'number', value: number }
@@ -252,7 +253,7 @@ export class Parser {
     exprExn(): Expr {
         return this.expr() ?? this.expected("expr")!;
     }
-    exprStmt(): Stmt | null {
+    exprStmt(): Stmt & { tag: 'expr' } | null {
         const expr = this.expr()
         if (!expr) return null
         return { tag: 'expr', expr }
@@ -271,8 +272,17 @@ export class Parser {
         const expr = this.exprExn();
         return { tag: 'assign', target: target.expr, expr }
     }
+    whileStmt(): Stmt | null {
+        if (!this.kw('while')) return null
+        const cond = this.exprExn();
+        this.kwExn(":");
+        const body = this.block();
+        this.kwExn('end');
+        return { tag: 'while', cond, body }
+    }
     stmt(): Stmt | null {
         return this.letStmt()
+            ?? this.whileStmt()
             ?? this.assignStmt();
     }
     stmtExn(): Stmt {

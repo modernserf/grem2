@@ -1,7 +1,7 @@
 import type { Module as ASTModule, Decl, Expr, Param, Stmt } from "./parse.ts";
 import {
     blocktype, code, codesec, export_, exportdesc, exportsec, func, funcidx, funcsec, functype, global, globalidx,
-    globalsec, globaltype, i32, instr, limits, localidx, locals as locals_, mem, memarg, memsec, memtype, module, mut,
+    globalsec, globaltype, i32, instr, labelidx, limits, localidx, locals as locals_, mem, memarg, memsec, memtype, module, mut,
     typeidx, typesec, valtype,
 } from "./wasm.ts"
 import type { Bytes } from './wasm.ts';
@@ -88,9 +88,9 @@ const STACK_BASE = 128;
 export class ModuleCompiler {
     modules = new Map();
     handlers: Map<string, Handler> = new Map([
-        ["panic", { tag: 'primitive', paramTypes: [], returnType: TYPES.void, bytes: [instr.unreachable], sync: true }],
+        ["panic", { tag: 'primitive', selector: 'panic', paramTypes: [], returnType: TYPES.void, bytes: [instr.unreachable], sync: true }],
         ["assert:", {
-            tag: 'primitive', paramTypes: [TYPES.bool], returnType: TYPES.void,
+            tag: 'primitive', selector: 'assert:', paramTypes: [TYPES.bool], returnType: TYPES.void,
             bytes: [instr.if, blocktype.empty, instr.else, instr.unreachable, instr.end],
             sync: true,
         }]
@@ -224,6 +224,7 @@ type IR2Of<T> = { type: Type } & (
     | { tag: 'call', handler: Handler, args: T[] }
     | { tag: 'do', body: BlockOf<T> }
     | { tag: 'if', cond: T, then: BlockOf<T>, else: BlockOf<T> }
+    | { tag: 'while', cond: BlockOf<T>, body: BlockOf<T> }
 )
 
 export type IR2 = IR2Of<{ fix: IR2 }>
@@ -268,6 +269,8 @@ export function printIR2(node: IR2): string {
             return printIR2Block(node.body)
         case 'if':
             return `if ${printIR2(node.cond.fix)} ${printIR2Block(node.then)} else ${printIR2Block(node.else)}`
+        case 'while':
+            return `while ${printIR2Block(node.cond)} ${printIR2Block(node.body)}`
     }
 }
 
@@ -399,7 +402,7 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                 return tee({ tag: 'do', type: res.type, body: res })
             }
             case 'if': {
-                if (node.conds.length > 1) todo()
+                if (node.conds.length > 1) todo('else if')
                 const c = expr(node.conds[0].cond)
                 module.checkType(TYPES.bool, c.type)
                 const t = block(node.conds[0].then)
@@ -432,7 +435,7 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
         return node.value
     }
 
-    function stmt(node: Stmt) {
+    function stmt(node: Stmt): IR2 & { tag: 'load' } | null {
         switch (node.tag) {
             case 'expr':
                 return expr(node.expr)
@@ -451,6 +454,30 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                     module.checkType(res.type, type)
                     return null
                 }
+            case 'while': {
+                // do a first pass of the loop block
+                const body1 = block(node.body)
+                // add changes to parent block
+                for (const [key, v] of body1.changes) {
+                    const idx = store({ tag: 'load', type: v.prev.type, index: v.prev.index })
+                    scope.assign(key, idx)
+                }
+                // do a second pass of loop block, which will now reference changed vars
+                const body2 = block(node.body)
+                // add changes to loop block
+                for (const [_, v] of body2.changes) {
+                    body2.block.push(fix({
+                        tag: 'store', type: TYPES.void, index: v.prev.index,
+                        value: fix({ tag: 'load', type: v.next.type, index: v.next.index })
+                    }))
+                }
+
+                const cond = block([{ tag: 'expr', expr: node.cond }])
+
+                currentBlock.push({ tag: 'while', type: TYPES.void, cond, body: body2 })
+                return null
+            }
+
         }
     }
 }
@@ -477,6 +504,8 @@ function traverse(node: IR2, fn: (before: IR2, after: IR2) => IR2): IR2 {
                 tag: 'if', type: node.type, cond: fix(traverse(node.cond.fix, fn)),
                 then: traverseBlock(node.then, fn), else: traverseBlock(node.else, fn),
             })
+        case 'while':
+            return fn(node, { ...node, cond: traverseBlock(node.cond, fn), body: traverseBlock(node.body, fn) })
     }
 }
 const traverseBlock = (block: Block, fn: (before: IR2, after: IR2) => IR2): Block => {
@@ -676,6 +705,16 @@ function compile2(
                     `} else`, instr.else, `{`,
                     ...wasmBlock(node.else),
                     `}`, instr.end,
+                ]
+            case 'while':
+                return [
+                    `while`, instr.loop, blocktype.empty,
+                    `(`, ...wasmBlock(node.cond), `)`,
+                    instr.if, blocktype.empty, `{`,
+                    ...wasmBlock(node.body),
+                    `}`, instr.br, ...labelidx(1),
+                    instr.end,
+                    instr.end,
                 ]
         }
 
