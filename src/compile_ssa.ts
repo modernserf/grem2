@@ -1,7 +1,7 @@
 import type { Module as ASTModule, Decl, Expr, Param, Stmt } from "./parse.ts";
 import {
     blocktype, code, codesec, export_, exportdesc, exportsec, func, funcidx, funcsec, functype, global, globalidx,
-    globalsec, globaltype, i32, instr, labelidx, limits, localidx, locals as locals_, mem, memarg, memsec, memtype, module, mut,
+    globalsec, globaltype, i32, import_, importdesc, importsec, instr, labelidx, limits, localidx, locals as locals_, mem, memarg, memsec, memtype, module, mut,
     typeidx, typesec, valtype,
 } from "./wasm.ts"
 import type { Bytes } from './wasm.ts';
@@ -83,12 +83,37 @@ type ModuleExport = { name: string } & (
     | { tag: 'memory', memidx: number }
 )
 
+type Import = { module: string, selector: string, paramTypes: Type[], returnType: Type, fn: any }
+export const defaultImports = [
+    {
+        module: 'native', selector: 'panic', paramTypes: [], returnType: TYPES.void,
+        fn: () => { throw new Error('panic') },
+    },
+    {
+        module: 'native', selector: 'log int:', paramTypes: [TYPES.int], returnType: TYPES.void,
+        fn: (t: number) => console.log(t)
+    }
+]
+export function importTree(imports: Import[]): Record<string, Record<string, any>> {
+    const tree: Record<string, Record<string, any>> = {}
+    for (const i of imports) {
+        tree[i.module] ??= {}
+        tree[i.module][i.selector] = i.fn
+    }
+    return tree
+}
+
+type IModule = {
+    handlers: Map<string, Handler>
+}
+
 const STACK_BASE = 128;
 
 export class ModuleCompiler {
-    modules = new Map();
+    modules = new Map<string, IModule>([
+        ['native', { handlers: new Map() }]
+    ]);
     handlers: Map<string, Handler> = new Map([
-        ["panic", { tag: 'primitive', selector: 'panic', paramTypes: [], returnType: TYPES.void, bytes: [instr.unreachable], sync: true }],
         ["assert:", {
             tag: 'primitive', selector: 'assert:', paramTypes: [TYPES.bool], returnType: TYPES.void,
             bytes: [instr.if, blocktype.empty, instr.else, instr.unreachable, instr.end],
@@ -97,6 +122,7 @@ export class ModuleCompiler {
     ]);
     types: ModuleType[] = [];
     funcs: { typeidx: number }[] = [];
+    imports: { module: string, selector: string, typeidx: number }[] = [];
     exports: ModuleExport[] = [
         { tag: 'global', name: '$sp', globalidx: 0 },
         { tag: 'memory', name: '$memory', memidx: 0 },
@@ -119,18 +145,37 @@ export class ModuleCompiler {
                 this.checkType(expected.type, received.type)
         }
     }
-    compile(m: ASTModule): Bytes {
+    loadImports(imports: Import[]) {
+        for (const i of imports) {
+            const typeidx = this.types.length;
+            const funcidx = this.funcs.length + this.imports.length;
+            this.types.push({ tag: 'func', returnType: i.returnType, paramTypes: i.paramTypes })
+            this.imports.push({ module: i.module, selector: i.selector, typeidx })
+            const m = this.modules.get(i.module) ?? unknown('module', i.module)
+            m.handlers.set(i.selector, {
+                tag: 'func', selector: i.selector, funcidx,
+                paramTypes: i.paramTypes, returnType: i.returnType,
+            })
+        }
+    }
+    compile(m: ASTModule, imports: Import[]): Bytes {
         const name = m.name.tag === 'identifier' ? m.name.value : expected('identifier', m.name.tag);
         this.modules.set(name, this);
+        this.loadImports(imports);
         this.checkDecls(m.body);
         this.compileHandlers(m.body);
 
         return module([
             typesec(
-                this.types.map(t => functype(
-                    t.paramTypes.map(tt => tt.valtype!),
-                    t.returnType.valtype ? [t.returnType.valtype] : []
-                )),
+                this.types.map(t => {
+                    return functype(
+                        t.paramTypes.map(tt => tt.valtype!),
+                        t.returnType.valtype ? [t.returnType.valtype] : []
+                    )
+                }),
+            ),
+            importsec(
+                this.imports.map(i => import_(i.module, i.selector, importdesc.func(i.typeidx)))
             ),
             funcsec(
                 this.funcs.map(f => typeidx(f.typeidx)),
@@ -168,7 +213,7 @@ export class ModuleCompiler {
                     const typeidx = this.types.length;
                     this.types.push({ tag: 'func', paramTypes, returnType })
 
-                    const funcidx = this.funcs.length;
+                    const funcidx = this.imports.length + this.funcs.length;
                     this.funcs.push({ typeidx })
 
                     this.exports.push({ tag: 'func', funcidx, name: decl.selector })
@@ -743,9 +788,4 @@ function compile2(
             bytes.filter(b => typeof b === 'number')
         )
     }
-}
-
-
-export function compile(module: ASTModule) {
-    return Uint8Array.from(new ModuleCompiler().compile(module))
 }

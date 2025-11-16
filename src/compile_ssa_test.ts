@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "assert/strict";
 import { parse } from './parse.ts'
-import { compile, ModuleCompiler, printIR2 } from './compile_ssa.ts';
+import { ModuleCompiler, printIR2, defaultImports, importTree } from './compile_ssa.ts';
 import type { IR2, LogBytes } from './compile_ssa.ts'
 
 function loadMod(src: string) {
     const ast = parse(src);
     const mc = new ModuleCompiler()
-    const mod = mc.compile(ast);
+    const mod = mc.compile(ast, defaultImports);
 
     const print = () => {
         // printCompiledHandlers(mc.compiledHandlers)
@@ -15,10 +15,9 @@ function loadMod(src: string) {
     }
 
     try {
-        const importObj: WebAssembly.Imports = {}
         const instance = new WebAssembly.Instance(
             new WebAssembly.Module(Uint8Array.from(mod)),
-            importObj
+            importTree(defaultImports)
         ).exports as any;
         return { ...instance, __print: print }
     } catch (e) {
@@ -242,4 +241,15 @@ test('while', () => {
     assert.deepEqual(mod["factorial:"](5), 120)
 
     assert.deepEqual(mod["factorial recursive:"](5), 120)
+})
+
+test('imports', () => {
+    const mod = loadMod(`
+        module main: 
+        
+        on {panics} int:
+            native{panic}
+            3
+    `)
+    assert.throws(() => { mod.panics() })
 })
