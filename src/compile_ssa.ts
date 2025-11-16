@@ -1,8 +1,10 @@
-import type { Module as ASTModule, Decl, Expr, Param, Stmt } from "./parse.ts";
+import { parse, type Module as ASTModule, type Decl, type Expr, type Param, type Stmt } from "./parse.ts";
 import {
-    blocktype, code, codesec, export_, exportdesc, exportsec, func, funcidx, funcsec, functype, global, globalidx,
-    globalsec, globaltype, i32, import_, importdesc, importsec, instr, labelidx, limits, localidx, locals as locals_, mem, memarg, memsec, memtype, module, mut,
+    blocktype, code, codesec, data, datasec, export_, exportdesc, exportsec, func, funcidx, funcsec, functype, global, globalidx,
+    globalsec, globaltype, i32, import_, importdesc, importsec, instr, labelidx, limits, localidx, locals as locals_, mem, memarg, memidx, memsec, memtype, module, mut,
+    stringLiteralBytes,
     typeidx, typesec, valtype,
+    waferStringToJS,
 } from "./wasm.ts"
 import type { Bytes } from './wasm.ts';
 
@@ -27,6 +29,8 @@ const TYPES: Record<string, Type & { tag: 'primitive' }> = {
     void: { tag: 'primitive', name: 'void', handlers: new Map() },
     int: { tag: 'primitive', name: 'int', handlers: new Map(), valtype: valtype.i32 },
     bool: { tag: 'primitive', name: 'bool', handlers: new Map(), valtype: valtype.i32 },
+    // for now string is an opaque pointer
+    string: { tag: 'primitive', name: 'string', handlers: new Map(), valtype: valtype.i32 },
 }
 TYPES.int.handlers = new Map([
     ["+:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.add] }],
@@ -84,16 +88,45 @@ type ModuleExport = { name: string } & (
 )
 
 type Import = { module: string, selector: string, paramTypes: Type[], returnType: Type, fn: any }
-export const defaultImports = [
-    {
-        module: 'native', selector: 'panic', paramTypes: [], returnType: TYPES.void,
-        fn: () => { throw new Error('panic') },
-    },
-    {
-        module: 'native', selector: 'log int:', paramTypes: [TYPES.int], returnType: TYPES.void,
-        fn: (t: number) => console.log(t)
+
+export function compile(src: string | ASTModule): Record<string, any> {
+    const ast = typeof src === "string" ? parse(src) : src
+    const $state = {} as any
+    const imports = [
+        {
+            module: 'native', selector: 'panic', paramTypes: [], returnType: TYPES.void,
+            fn: () => { throw new Error('panic') },
+        },
+        {
+            module: 'native', selector: 'log int:', paramTypes: [TYPES.int], returnType: TYPES.void,
+            fn: (t: number) => console.log(t)
+        },
+        {
+            module: 'native', selector: 'log:', paramTypes: [TYPES.string], returnType: TYPES.void,
+            fn: (ptr: number) => console.log(waferStringToJS($state.instance.exports.$memory, ptr))
+        }
+    ]
+    try {
+        const mc = new ModuleCompiler()
+        $state.print = () => {
+            for (const b of mc.logBytes) {
+                console.log(b.filter(t => typeof t === 'string').join(' ').replace(/;/g, ';\n'))
+            }
+        }
+        const mod = mc.compile(ast, imports);
+        const instance = new WebAssembly.Instance(
+            new WebAssembly.Module(Uint8Array.from(mod)),
+            importTree(imports)
+        )
+        $state.instance = instance;
+
+        return { $state, ...instance.exports }
+    } catch (e) {
+        $state.print()
+        throw e
     }
-]
+}
+
 export function importTree(imports: Import[]): Record<string, Record<string, any>> {
     const tree: Record<string, Record<string, any>> = {}
     for (const i of imports) {
@@ -107,7 +140,7 @@ type IModule = {
     handlers: Map<string, Handler>
 }
 
-const STACK_BASE = 128;
+const STACK_BASE = 1024;
 
 export class ModuleCompiler {
     modules = new Map<string, IModule>([
@@ -158,6 +191,13 @@ export class ModuleCompiler {
             })
         }
     }
+    stringData: number[] = []
+    STRING_BASE = 0
+    internString(s: string): number {
+        const ptr = this.stringData.length + this.STRING_BASE;
+        this.stringData.push(...stringLiteralBytes(s))
+        return ptr
+    }
     compile(m: ASTModule, imports: Import[]): Bytes {
         const name = m.name.tag === 'identifier' ? m.name.value : expected('identifier', m.name.tag);
         this.modules.set(name, this);
@@ -201,6 +241,9 @@ export class ModuleCompiler {
             codesec(
                 this.codes.map(bytes => code(bytes))
             ),
+            datasec([
+                data(memidx(0), [instr.i32.const, this.STRING_BASE, instr.end], this.stringData)
+            ])
         ])
     }
     checkDecls(body: Decl[]) {
@@ -408,7 +451,7 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
             case 'number':
                 return tee({ tag: "const", value: node.value, type: TYPES.int })
             case 'string':
-                todo();
+                return tee({ tag: "const", value: module.internString(node.value), type: TYPES.string })
             case 'boolean':
                 return tee({ tag: "const", value: node.value ? 1 : 0, type: TYPES.bool })
             case 'identifier': {

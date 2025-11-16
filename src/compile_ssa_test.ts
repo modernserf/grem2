@@ -1,45 +1,9 @@
 import test from "node:test";
 import assert from "assert/strict";
-import { parse } from './parse.ts'
-import { ModuleCompiler, printIR2, defaultImports, importTree } from './compile_ssa.ts';
-import type { IR2, LogBytes } from './compile_ssa.ts'
-
-function loadMod(src: string) {
-    const ast = parse(src);
-    const mc = new ModuleCompiler()
-    const mod = mc.compile(ast, defaultImports);
-
-    const print = () => {
-        // printCompiledHandlers(mc.compiledHandlers)
-        printLogBytes(mc.logBytes)
-    }
-
-    try {
-        const instance = new WebAssembly.Instance(
-            new WebAssembly.Module(Uint8Array.from(mod)),
-            importTree(defaultImports)
-        ).exports as any;
-        return { ...instance, __print: print }
-    } catch (e) {
-        print()
-        throw e
-    }
-}
-
-function printLogBytes(logBytes: LogBytes[]) {
-    for (const b of logBytes) {
-        console.log(b.filter(t => typeof t === 'string').join(' ').replace(/;/g, ';\n'))
-    }
-}
-
-function printCompiledHandlers(compiledHandlers: IR2[]) {
-    for (const h of compiledHandlers) {
-        console.log(printIR2(h))
-    }
-}
+import { compile } from './compile_ssa.ts';
 
 test('constants', () => {
-    const mod = loadMod(`
+    const mod = compile(`
         module main:
         
         on {main} int:
@@ -56,7 +20,7 @@ test('constants', () => {
 })
 
 test('add', () => {
-    const mod = loadMod(`
+    const mod = compile(`
         module main:
         
         on {add} int:
@@ -69,7 +33,7 @@ test('add', () => {
 })
 
 test('call', () => {
-    const mod = loadMod(`
+    const mod = compile(`
         module main:
         
         on {a} int:
@@ -90,7 +54,7 @@ test('call', () => {
 })
 
 test('args', () => {
-    const mod = loadMod(`
+    const mod = compile(`
         module main:
         
         on {zero} int:
@@ -114,7 +78,7 @@ test('args', () => {
 })
 
 test('pointers', () => {
-    const mod = loadMod(`
+    const mod = compile(`
         module main:
         
         on {pointer} int:
@@ -143,7 +107,7 @@ test('pointers', () => {
 })
 
 test('bools', () => {
-    const mod = loadMod(`
+    const mod = compile(`
         module main:    
 
         on {ok}:
@@ -164,7 +128,7 @@ test('bools', () => {
 })
 
 test('blocks', () => {
-    const mod = loadMod(`
+    const mod = compile(`
         module main:
         
         on {main} int:
@@ -186,7 +150,7 @@ test('blocks', () => {
 })
 
 test('cond', () => {
-    const mod = loadMod(`
+    const mod = compile(`
         module main:
         
         on {cond} int:
@@ -216,7 +180,7 @@ test('cond', () => {
 })
 
 test('while', () => {
-    const mod = loadMod(`
+    const mod = compile(`
         module main:
         
         on {factorial: n int} int:
@@ -244,12 +208,17 @@ test('while', () => {
 })
 
 test('imports', () => {
-    const mod = loadMod(`
+    const mod = compile(`
         module main: 
         
+        on {logs}:
+            native{log int: 420}
+            native{log: "hello, world!"}
+
         on {panics} int:
             native{panic}
             3
     `)
+    // mod.logs()
     assert.throws(() => { mod.panics() })
 })

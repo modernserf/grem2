@@ -256,6 +256,15 @@ export function stringLiteralBytes(str: string): Bytes {
     return bytes;
 }
 
+export function waferStringToJS(mem: any, waferStr: number): string {
+    const int32View = new DataView(mem.buffer);
+    const chars = [];
+    const len = int32View.getUint32(waferStr, true);
+    for (let i = 0; i < len; i++) {
+        chars.push(int32View.getUint32(waferStr + (i + 1) * 4, true));
+    }
+    return String.fromCharCode(...chars);
+}
 
 export function module(sections: Bytes[]): Bytes {
     return [...magic(), ...version(), ...sections.flat()]
