@@ -9,6 +9,7 @@ function expectedType(e: Type, r: Type) {
 export type Handler = { paramTypes: Type[], returnType: Type, selector?: string } & (
     | { tag: 'primitive', bytes: Bytes, sync?: boolean }
     | { tag: 'func', funcidx: number }
+    | { tag: 'field', field: number }
 )
 
 export interface Type {
@@ -152,12 +153,12 @@ export class TupleType implements Type {
     constructor(items: Type[]) {
         this.items = items;
     }
-    getHandler(selector: string) {
+    getHandler(selector: string): Handler | undefined {
         const idx = Number(selector)
         if (Number.isNaN(idx)) return undefined
         const t = this.items[idx]
         if (!t) return undefined
-        todo('get tuple field')
+        return { tag: 'field', field: idx, paramTypes: [this], returnType: t, selector }
     }
     check(t: Type) {
         if (t instanceof TupleType && t.items.length === this.items.length) {

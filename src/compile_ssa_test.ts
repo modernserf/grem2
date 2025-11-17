@@ -251,6 +251,15 @@ test('tuples', () => {
         
         on {pair} (int, int):
             (1, 2)
+
+        on {field} int:
+            (1, 2){1}
+
+        on {left: pair (int, int)} int:
+            pair{0}
     `)
+    mod.$state.print()
     assert.deepEqual(mod.pair(), [1, 2])
+    assert.deepEqual(mod.field(), 2)
+    assert.deepEqual(mod["left:"](4, 5), 4)
 })
