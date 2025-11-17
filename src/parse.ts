@@ -94,6 +94,7 @@ export type Expr =
     | { tag: 'call', target: Expr, selector: string, args: Expr[] }
     | { tag: 'if', conds: { cond: Expr, then: Stmt[] }[], else: Stmt[] }
     | { tag: 'do', block: Stmt[] }
+    | { tag: 'tuple', items: Expr[] }
 export type Module =
     | { tag: 'module', name: Expr, body: Decl[] }
 
@@ -132,9 +133,21 @@ export class Parser {
     }
     parenExpr(): Expr | null {
         if (!this.kw("(")) return null
-        const expr = this.exprExn()
+        const expr = this.expr()
+        if (!expr) {
+            this.kwExn(")")
+            return { tag: 'tuple', items: [] }
+        }
+        if (this.kw(")")) return expr
+        const items = [expr]
+        while (true) {
+            if (!this.kw(",")) break
+            const next = this.expr()
+            if (!next) break
+            items.push(next)
+        }
         this.kwExn(")")
-        return expr
+        return { tag: 'tuple', items }
     }
     identifierExpr(): Expr | null {
         const tok = this.tok('identifier')

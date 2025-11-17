@@ -238,3 +238,13 @@ test("floats", () => {
     assert.deepEqual(mod.idiv(), 1)
     assert.deepEqual(mod.fdiv(), 1.5)
 })
+
+test.skip('tuples', () => {
+    const mod = compile(`
+        module main:
+        
+        on {pair} (int, int):
+            (1, 2)
+    `)
+    assert.deepEqual(mod.pair(), [1, 2])
+})

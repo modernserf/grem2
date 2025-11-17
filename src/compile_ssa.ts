@@ -1,123 +1,15 @@
 import { parse, type Module as ASTModule, type Decl, type Expr, type Param, type Stmt } from "./parse.ts";
 import {
-    blocktype, code, codesec, data, datasec, export_, exportdesc, exportsec, f64, func, funcidx, funcsec, functype, global, globalidx,
-    globalsec, globaltype, i32, import_, importdesc, importsec, instr, labelidx, limits, localidx, locals as locals_, mem, memarg, memidx, memsec, memtype, module, mut,
-    stringLiteralBytes,
-    typeidx, typesec, valtype,
+    blocktype, code, codesec, data, datasec, export_, exportdesc, exportsec, f64, func, funcidx, funcsec, functype,
+    global, globalidx, globalsec, globaltype, i32, import_, importdesc, importsec, instr, labelidx, limits, localidx,
+    locals as locals_, mem, memarg, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec, valtype,
     waferStringToJS,
 } from "./wasm.ts"
 import type { Bytes } from './wasm.ts';
+import { todo, unknown, unreachable, expected } from "./error.ts";
+import type { Type, Handler } from "./type.ts";
+import { refInstr, RefType, TupleType, TYPES } from "./type.ts";
 
-function unreachable(): never {
-    throw new Error('unreachable');
-}
-function todo(message?: string): never {
-    throw new Error(message ? `todo: ${message}` : 'todo');
-}
-function unknown(type: string, name: string | number): never {
-    throw new Error(`Unknown ${type} ${name}`)
-}
-function expected(expected: string, received: string): never {
-    throw new Error(`Expected: ${expected} received: ${received}`)
-}
-function expectedType(expected: Type, received: Type): never {
-    throw new Error(`Expected type: ${typeName(expected)} received: ${typeName(received)}`)
-}
-
-type Type =
-    | { tag: 'primitive', name: string, handlers: Map<string, Handler>, valtype?: number }
-    | { tag: 'ref', type: Type, handlers: Map<string, Handler>, valtype: number }
-
-const TYPES: Record<string, Type & { tag: 'primitive' }> = {
-    void: { tag: 'primitive', name: 'void', handlers: new Map() },
-    int: { tag: 'primitive', name: 'int', handlers: new Map(), valtype: valtype.i32 },
-    bool: { tag: 'primitive', name: 'bool', handlers: new Map(), valtype: valtype.i32 },
-    float: { tag: 'primitive', name: 'float', handlers: new Map(), valtype: valtype.f64 },
-    // for now string is an opaque pointer
-    string: { tag: 'primitive', name: 'string', handlers: new Map(), valtype: valtype.i32 },
-}
-TYPES.int.handlers = new Map([
-    ["+:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.add] }],
-    ["-:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.sub] },],
-    ["*:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.mul] },],
-    ["/:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.div_s] },],
-    ["==:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.eq] },],
-    ["!=:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.ne] },],
-    ["<:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.lt_s] },],
-    ["<=:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.le_s] },],
-    [">:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.gt_s] },],
-    [">=:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.ge_s] },],
-])
-TYPES.bool.handlers = new Map([
-    ['!', { tag: 'primitive', paramTypes: [TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.eq_z] }],
-    ['&&:', { tag: 'primitive', paramTypes: [TYPES.bool, TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.and] }],
-    ['||:', { tag: 'primitive', paramTypes: [TYPES.bool, TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.or] }],
-    ['^^:', { tag: 'primitive', paramTypes: [TYPES.bool, TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.xor] }],
-    ["==:", { tag: 'primitive', paramTypes: [TYPES.bool, TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.eq] },],
-    ["!=:", { tag: 'primitive', paramTypes: [TYPES.bool, TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.ne] },],
-])
-TYPES.float.handlers = new Map([
-    ["+:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.float, bytes: [instr.f64.add] }],
-    ["-:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.float, bytes: [instr.f64.sub] },],
-    ["*:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.float, bytes: [instr.f64.mul] },],
-    ["/:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.float, bytes: [instr.f64.div] },],
-    ["==:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.eq] },],
-    ["!=:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.ne] },],
-    ["<:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.lt] },],
-    ["<=:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.le] },],
-    [">:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.gt] },],
-    [">=:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.ge] },],
-])
-for (const [selector, h] of [...TYPES.int.handlers.entries(), ...TYPES.bool.handlers.entries(), ...TYPES.float.handlers]) {
-    h.selector = selector
-}
-function refType(type: Type): Type {
-    const self: Type = { tag: 'ref', type, handlers: new Map([]), valtype: valtype.i32 }
-    self.handlers.set("deref", {
-        tag: 'primitive', paramTypes: [self], returnType: type,
-        bytes: [instr.i32.load, ...memarg(0, 0)], selector: "deref",
-    })
-    self.handlers.set("deref:", {
-        tag: 'primitive', paramTypes: [self, type], returnType: TYPES.void,
-        bytes: [instr.i32.store, ...memarg(0, 0)], selector: "deref:",
-        sync: true,
-    })
-    return self
-}
-const refInstr = instr.i32;
-function typeSize(type: Type): number {
-    return { [valtype.i32]: 4, [valtype.f64]: 8 }[type.valtype!] ?? 0
-}
-function blocktypeOf(type: Type): number {
-    return type.valtype ?? blocktype.empty
-}
-function instrForType(type: Type) {
-    switch (type.valtype) {
-        case valtype.i32:
-            return instr.i32
-        case valtype.f64:
-            return instr.f64
-        default:
-            console.log(type)
-            todo()
-    }
-}
-function toBytes(type: Type, value: number): Bytes {
-    switch (type.valtype) {
-        case valtype.i32:
-            return i32(value)
-        case valtype.f64:
-            return f64(value)
-        default:
-            todo()
-    }
-}
-
-
-type Handler = { paramTypes: Type[], returnType: Type, selector?: string } & (
-    | { tag: 'primitive', bytes: Bytes, sync?: boolean }
-    | { tag: 'func', funcidx: number }
-)
 type ModuleType =
     | { tag: 'func', paramTypes: Type[], returnType: Type }
 type ModuleExport = { name: string } & (
@@ -207,16 +99,6 @@ export class ModuleCompiler {
         },
     }
     codes: Bytes[] = [];
-    checkType(expected: Type, received: Type) {
-        switch (expected.tag) {
-            case 'primitive':
-                if (received !== expected) expectedType(expected, received)
-                return
-            case 'ref':
-                if (received.tag !== 'ref') expectedType(expected, received)
-                this.checkType(expected.type, received.type)
-        }
-    }
     loadImports(imports: Import[]) {
         for (const i of imports) {
             const typeidx = this.types.length;
@@ -237,6 +119,10 @@ export class ModuleCompiler {
         this.stringData.push(...stringLiteralBytes(s))
         return ptr
     }
+    tuple(items: Type[]) {
+        // TODO: register tuple type so it can be used as blocktype
+        return new TupleType(items)
+    }
     compile(m: ASTModule, imports: Import[]): Bytes {
         const name = m.name.tag === 'identifier' ? m.name.value : expected('identifier', m.name.tag);
         this.modules.set(name, this);
@@ -248,8 +134,8 @@ export class ModuleCompiler {
             typesec(
                 this.types.map(t => {
                     return functype(
-                        t.paramTypes.map(tt => tt.valtype!),
-                        t.returnType.valtype ? [t.returnType.valtype] : []
+                        t.paramTypes.flatMap(tt => tt.valtype()),
+                        t.returnType.sizeof() ? t.returnType.valtype() : []
                     )
                 }),
             ),
@@ -310,6 +196,8 @@ export class ModuleCompiler {
         switch (expr.tag) {
             case 'identifier':
                 return TYPES[expr.value] ?? unknown('type', expr.value)
+            case 'tuple':
+                return this.tuple(expr.items.map(t => this.typeExpr(t)))
             default:
                 todo('type expr')
         }
@@ -340,6 +228,7 @@ type BlockOf<T> = { type: Type, block: T[], index: BlockIndex }
 
 type IR2Of<T> = { type: Type } & (
     | { tag: 'const', value: number }
+    | { tag: 'tuple', items: T[] }
     | { tag: 'get', index: VarIndex }
     | { tag: 'param', index: VarIndex }
     | { tag: 'ref', index: VarIndex }
@@ -357,14 +246,7 @@ export type IR2 = IR2Of<{ fix: IR2 }>
 type Block = BlockOf<{ fix: IR2 }>
 const fix = <T>(n: T) => ({ fix: n })
 
-function typeName(t: Type): string {
-    switch (t.tag) {
-        case 'primitive':
-            return t.name
-        case 'ref':
-            return `ref ${typeName(t.type)}`
-    }
-}
+
 
 function printIR2Block(block: Block): string {
     return `{\n${block.block.map(n => printIR2(n.fix) + ";\n").join("")}}`
@@ -373,7 +255,9 @@ function printIR2Block(block: Block): string {
 export function printIR2(node: IR2): string {
     switch (node.tag) {
         case 'const':
-            return `${node.value} : ${typeName(node.type)}`
+            return `${node.value} : ${node.type.name()}`
+        case 'tuple':
+            return `(${node.items.map(n => printIR2(n.fix)).join(", ")})`
         case 'get':
         case 'param':
             return `%${node.index}`
@@ -470,7 +354,7 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
     const tee = (value: IR2) => load(store(value), value.type)
 
     const rootBlock = block(body, params);
-    module.checkType(handler.returnType, rootBlock.type);
+    handler.returnType.check(rootBlock.type);
     return { tag: 'do', body: rootBlock, type: rootBlock.type };
 
     function callTarget(target: Expr) {
@@ -496,10 +380,15 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                 const v = scope.get(node.value)
                 return load(v.index, v.type)
             }
+            case 'tuple': {
+                const items = node.items.map(expr)
+                const type = module.tuple(items.map(n => n.type))
+                return tee({ tag: 'tuple', items: items.map(fix), type })
+            }
             case 'call': {
                 if (node.selector === 'ref') {
                     const ref = expr(node.target);
-                    const type = refType(ref.type);
+                    const type = new RefType(ref.type);
                     return tee({ tag: 'ref', index: ref.index, type })
                 }
 
@@ -512,11 +401,11 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                         break
                     case 'expr':
                         args.unshift(tgt.expr)
-                        handler = tgt.expr.type.handlers.get(node.selector) ?? unknown('handler', node.selector)
+                        handler = tgt.expr.type.getHandler(node.selector) ?? unknown('handler', node.selector)
                         break
                 }
                 for (const [i, paramType] of handler.paramTypes.entries()) {
-                    module.checkType(paramType, args[i].type)
+                    paramType.check(args[i].type)
                 }
                 return tee({ tag: 'call', handler, args: args.map(fix), type: handler.returnType })
             }
@@ -530,10 +419,10 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
             case 'if': {
                 if (node.conds.length > 1) todo('else if')
                 const c = expr(node.conds[0].cond)
-                module.checkType(TYPES.bool, c.type)
+                TYPES.bool.check(c.type)
                 const t = block(node.conds[0].then)
                 const e = block(node.else)
-                module.checkType(t.type, e.type)
+                t.type.check(e.type)
                 const changeKeys = new Set([...t.changes.keys(), ...e.changes.keys()])
 
                 for (const k of changeKeys) {
@@ -577,7 +466,7 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                 } else {
                     const { index, type } = expr(node.expr)
                     const res = scope.assign(binding(node.target), index)
-                    module.checkType(res.type, type)
+                    res.type.check(type)
                     return null
                 }
             case 'while': {
@@ -622,6 +511,8 @@ function traverse(node: IR2, fn: (before: IR2, after: IR2) => IR2): IR2 {
             return fn(node, { ...node, value: fix(traverse(node.value.fix, fn)) })
         case 'call':
             return fn(node, { ...node, args: traverseArr(node.args, fn) })
+        case 'tuple':
+            return fn(node, { ...node, items: traverseArr(node.items, fn) })
         case 'do':
             return fn(node, { ...node, body: traverseBlock(node.body, fn) })
         case 'if':
@@ -708,9 +599,11 @@ function countGets(node: IR2) {
     return getCounts;
 }
 
+const voidIR = { tag: 'const', value: 0, type: TYPES.void } as const
+
 function pruneUnusedLets(node: IR2) {
     const getCounts = countGets(node)
-    return traverse(node, (_, node) => {
+    const pruned = traverse(node, (_, node) => {
         if (node.tag !== 'let') return node
         // TODO: handle single uses, tee
         if (getCounts.has(node.index)) return node
@@ -722,17 +615,32 @@ function pruneUnusedLets(node: IR2) {
             case 'call':
             case 'if':
             case 'do':
-                if (typeSize(node.type) === 0) return node.value.fix;
+                if (node.type.sizeof() === 0) return node.value.fix;
                 return { tag: 'drop', value: node.value, type: TYPES.void, }
             default:
-                return { tag: 'const', value: 0, type: TYPES.void }
+                return voidIR
+        }
+    })
+    return traverse(pruned, (_, node) => {
+        switch (node.tag) {
+            case 'get':
+            case 'param':
+            case 'load':
+                if (!node.type.valtype().length) return voidIR
+                return node
+            case 'let':
+            case 'store':
+                if (!node.value.fix.type.valtype().length) return node.value.fix
+                return node
+            default:
+                return node
         }
     })
 }
 
 function assignMemory(node: IR2, paramCount: number) {
-    const usedMemory = new Map()
-    const usedLocals = new Map()
+    const usedMemory = new Map<number, Type>()
+    const usedLocals = new Map<number, Type>()
     traverse(node, (node) => {
         switch (node.tag) {
             case 'store':
@@ -745,14 +653,18 @@ function assignMemory(node: IR2, paramCount: number) {
         return node
     })
 
-    const locals = new Map();
+    const locals = new Map<number, number>();
     for (let i = 0; i < paramCount; i++) {
         locals.set(i, i);
     }
     let nextLocal = paramCount;
-    const byValtype = Map.groupBy(usedLocals, ([_, type]) => type.valtype)
+    const byValtype = Map.groupBy(usedLocals, ([_, type]) => {
+        const v = type.valtype()
+        if (v.length !== 1) return null
+        return v[0]
+    })
 
-    const localCounts = new Map()
+    const localCounts = new Map<number, number>()
     for (const [valtype, items] of byValtype) {
         if (!valtype) continue
         localCounts.set(valtype, items.length);
@@ -764,7 +676,7 @@ function assignMemory(node: IR2, paramCount: number) {
     let stackOffset = 0;
     for (const [idx, type] of usedMemory) {
         offsets.set(idx, stackOffset);
-        stackOffset += typeSize(type);
+        stackOffset += type.sizeof();
     }
     return { localCounts, locals, offsets, stackOffset }
 }
@@ -793,28 +705,26 @@ function compile2(
     function wasm(node: IR2): LogBytes {
         switch (node.tag) {
             case 'const':
-                if (typeSize(node.type) === 0) { return [] }
-                return [`${node.value}`, instrForType(node.type).const, ...toBytes(node.type, node.value)]
+                if (node.type.sizeof() === 0) { return [] }
+                return [`${node.value}`, node.type.instr().const, ...node.type.bytes(node.value)]
+            case 'tuple':
+                return [`(`, ...node.items.flatMap((n) => wasm(n.fix)), `)`]
             case 'get':
             case 'param':
-                if (typeSize(node.type) === 0) { return [] }
-                return [`%${node.index}`, instr.local.get, ...localidx(locals.get(node.index))]
+                return [`%${node.index}`, instr.local.get, ...localidx(locals.get(node.index)!)]
             case 'ref':
                 return [`ref %${node.index}`, ...SP, refInstr.const, ...i32(offsets.get(node.index)), refInstr.add]
             case 'load':
-                if (typeSize(node.type) === 0) { return [] }
-                return [`load %${node.index}`, ...SP, instrForType(node.type).load, ...memarg(0, offsets.get(node.index))]
+                return [`load %${node.index}`, ...SP, node.type.instr().load, ...memarg(0, offsets.get(node.index))]
             case 'let':
-                if (typeSize(node.value.fix.type) === 0) { return [...wasm(node.value.fix), ';'] }
                 return [
                     `%${node.index} = `, ...wasm(node.value.fix), ";",
-                    instr.local.set, ...localidx(locals.get(node.index))
+                    instr.local.set, ...localidx(locals.get(node.index)!)
                 ]
             case 'store':
-                if (typeSize(node.value.fix.type) === 0) { return [...wasm(node.value.fix), ';'] }
                 return [
                     `store %${node.index}`, ...SP, "=", ...wasm(node.value.fix), ";",
-                    instrForType(node.value.fix.type).store, ...memarg(0, offsets.get(node.index)),
+                    node.value.fix.type.instr().store, ...memarg(0, offsets.get(node.index)),
                 ]
             case 'drop':
                 return [`drop {`, ...wasm(node.value.fix), "}", instr.drop]
@@ -829,7 +739,7 @@ function compile2(
                 return ['{', ...wasmBlock(node.body), '}']
             case 'if':
                 return [
-                    `if`, ...wasm(node.cond.fix), instr.if, blocktypeOf(node.type), '{',
+                    `if`, ...wasm(node.cond.fix), instr.if, node.type.blocktype(), '{',
                     ...wasmBlock(node.then),
                     `} else`, instr.else, `{`,
                     ...wasmBlock(node.else),
