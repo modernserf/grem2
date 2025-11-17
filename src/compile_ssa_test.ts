@@ -22,7 +22,7 @@ test('constants', () => {
 test('add', () => {
     const mod = compile(`
         module main:
-        
+
         on {add} int:
             let a := 1
             let b := a + 2
@@ -35,7 +35,7 @@ test('add', () => {
 test('call', () => {
     const mod = compile(`
         module main:
-        
+
         on {a} int:
             3
 
@@ -56,7 +56,7 @@ test('call', () => {
 test('args', () => {
     const mod = compile(`
         module main:
-        
+
         on {zero} int:
             0
 
@@ -68,7 +68,7 @@ test('args', () => {
 
         on {double: n int} int:
             main{add: n to: n}
-        
+
         on {main} int:
             let a := main{inc: main{zero}}
             let b := main{add: a to: main{inc: a}} 
@@ -80,11 +80,11 @@ test('args', () => {
 test('pointers', () => {
     const mod = compile(`
         module main:
-        
+
         on {pointer} int:
             let a := 1
             let b := a{ref}
-        
+
             b{deref}
 
         on {change} int:
@@ -100,10 +100,16 @@ test('pointers', () => {
             b{deref: 3}
 
             a
+
+        on {wild pointer} int{ref}:
+            let a := 1
+            a{ref}
     `)
+
     assert.deepEqual(mod.pointer(), 1, 'pointers')
     assert.deepEqual(mod.change(), 2, 'pointer assign')
     assert.deepEqual(mod["deref method"](), 3, 'deref method')
+    assert.deepEqual(mod["wild pointer"](), 1020)
 })
 
 test('bools', () => {
@@ -130,7 +136,7 @@ test('bools', () => {
 test('blocks', () => {
     const mod = compile(`
         module main:
-        
+
         on {main} int:
             let x := 1
             let y := do:
@@ -145,6 +151,7 @@ test('blocks', () => {
             end
             x
     `)
+
     assert.deepEqual(mod.main(), 2)
     assert.deepEqual(mod.modify(), 3)
 })
@@ -152,10 +159,10 @@ test('blocks', () => {
 test('cond', () => {
     const mod = compile(`
         module main:
-        
+
         on {cond} int:
             let a := 3
-            
+
             if a > 2:
                 10
             else:
@@ -182,7 +189,7 @@ test('cond', () => {
 test('while', () => {
     const mod = compile(`
         module main:
-        
+
         on {factorial: n int} int:
             let count := 1
             let product := 1
@@ -210,7 +217,7 @@ test('while', () => {
 test('imports', () => {
     const mod = compile(`
         module main: 
-        
+
         on {logs}:
             native{log int: 420}
             native{log: "hello, world!"}
@@ -219,14 +226,13 @@ test('imports', () => {
             native{panic}
             3
     `)
-    // mod.logs()
     assert.throws(() => { mod.panics() })
 })
 
 test("floats", () => {
     const mod = compile(`
         module main:
-        
+
         on {idiv} int:
             3 / 2
 
@@ -239,7 +245,7 @@ test("floats", () => {
     assert.deepEqual(mod.fdiv(), 1.5)
 })
 
-test.skip('tuples', () => {
+test('tuples', () => {
     const mod = compile(`
         module main:
         

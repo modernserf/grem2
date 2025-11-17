@@ -198,6 +198,9 @@ export class ModuleCompiler {
                 return TYPES[expr.value] ?? unknown('type', expr.value)
             case 'tuple':
                 return this.tuple(expr.items.map(t => this.typeExpr(t)))
+            case 'call':
+                if (expr.selector === "ref") return new RefType(this.typeExpr(expr.target))
+                unknown('type', expr.selector)
             default:
                 todo('type expr')
         }
@@ -224,32 +227,25 @@ export class ModuleCompiler {
 export type LogBytes = Array<number | string>;
 
 type BlockIndex = number
-type BlockOf<T> = { type: Type, block: T[], index: BlockIndex }
+type Block = { type: Type, block: IR2[], index: BlockIndex }
 
-type IR2Of<T> = { type: Type } & (
+type IR2 = { type: Type } & (
     | { tag: 'const', value: number }
-    | { tag: 'tuple', items: T[] }
+    | { tag: 'tuple', items: IR2[] }
     | { tag: 'get', index: VarIndex }
-    | { tag: 'param', index: VarIndex }
     | { tag: 'ref', index: VarIndex }
     | { tag: 'load', index: VarIndex }
-    | { tag: 'let', index: VarIndex, value: T }
-    | { tag: 'store', index: VarIndex, value: T }
-    | { tag: 'drop', value: T }
-    | { tag: 'call', handler: Handler, args: T[] }
-    | { tag: 'do', body: BlockOf<T> }
-    | { tag: 'if', cond: T, then: BlockOf<T>, else: BlockOf<T> }
-    | { tag: 'while', cond: BlockOf<T>, body: BlockOf<T> }
+    | { tag: 'let', index: VarIndex, value: IR2 }
+    | { tag: 'store', index: VarIndex, value: IR2 }
+    | { tag: 'drop', value: IR2 }
+    | { tag: 'call', handler: Handler, args: IR2[] }
+    | { tag: 'do', body: Block }
+    | { tag: 'if', cond: IR2, then: Block, else: Block }
+    | { tag: 'while', cond: Block, body: Block }
 )
 
-export type IR2 = IR2Of<{ fix: IR2 }>
-type Block = BlockOf<{ fix: IR2 }>
-const fix = <T>(n: T) => ({ fix: n })
-
-
-
 function printIR2Block(block: Block): string {
-    return `{\n${block.block.map(n => printIR2(n.fix) + ";\n").join("")}}`
+    return `{\n${block.block.map(n => printIR2(n) + ";\n").join("")}}`
 }
 
 export function printIR2(node: IR2): string {
@@ -257,33 +253,33 @@ export function printIR2(node: IR2): string {
         case 'const':
             return `${node.value} : ${node.type.name()}`
         case 'tuple':
-            return `(${node.items.map(n => printIR2(n.fix)).join(", ")})`
+            return `(${node.items.map(n => printIR2(n)).join(", ")})`
         case 'get':
-        case 'param':
             return `%${node.index}`
         case 'ref':
             return `ref ${printIR2}`
         case 'load':
             return `load %${node.index}`
         case 'let':
-            return `%${node.index} = ${printIR2(node.value.fix)}`
+            return `%${node.index} = ${printIR2(node.value)}`
         case 'store':
-            return `store %${node.index} = ${printIR2(node.value.fix)}`
+            return `store %${node.index} = ${printIR2(node.value)}`
         case 'drop':
             return `drop ${printIR2(node)}`
         case 'call':
-            return `call ${node.handler.selector ?? `<fn>`} (${node.args.map(n => printIR2(n.fix)).join(", ")})`
+            return `call ${node.handler.selector ?? `<fn>`} (${node.args.map(n => printIR2(n)).join(", ")})`
         case 'do':
             return printIR2Block(node.body)
         case 'if':
-            return `if ${printIR2(node.cond.fix)} ${printIR2Block(node.then)} else ${printIR2Block(node.else)}`
+            return `if ${printIR2(node.cond)} ${printIR2Block(node.then)} else ${printIR2Block(node.else)}`
         case 'while':
             return `while ${printIR2Block(node.cond)} ${printIR2Block(node.body)}`
     }
 }
 
 type VarIndex = number;
-type Var = { index: VarIndex; type: Type, block: BlockIndex }
+type Location = 'locals' | 'memory'
+type Var = { index: VarIndex; type: Type, block: BlockIndex, location: Location }
 type VarChange = { prev: Var, next: Var }
 type ScopeFrame = { vars: Map<string, Var>, block: BlockIndex, changes: Map<string, VarChange> }
 class Scope {
@@ -295,8 +291,8 @@ class Scope {
     pop(): ScopeFrame {
         return this.frames.pop() ?? unreachable()
     }
-    let(name: string, index: VarIndex, type: Type) {
-        const v = { type, index, block: this.top().block }
+    let(name: string, index: VarIndex, type: Type, location: Location) {
+        const v = { type, index, block: this.top().block, location }
         this.top().vars.set(name, v)
         return v
     }
@@ -309,7 +305,7 @@ class Scope {
     }
     assign(name: string, index: VarIndex) {
         const prev = this.get(name)
-        const next = this.let(name, index, prev.type)
+        const next = this.let(name, index, prev.type, prev.location)
         if (prev.block !== next.block) {
             this.top().changes.set(name, { prev, next })
         }
@@ -321,7 +317,6 @@ class Scope {
 }
 
 function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]): IR2 {
-    const load = (idx: number, type: Type) => ({ tag: 'load', index: idx, type }) as const
     const scope = new Scope();
     scope.push();
 
@@ -329,7 +324,7 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
     let counter = params.length;
     const store = (value: IR2) => {
         const index = counter++;
-        currentBlock.push({ tag: 'store', index, value: fix(value), type: TYPES.void })
+        currentBlock.push({ tag: 'store', index, value, type: TYPES.void })
         return index
     }
     function block(nodes: Stmt[], params: Param[] = []): Block & { changes: Map<string, VarChange> } {
@@ -338,20 +333,18 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
         currentBlock = [];
         for (const [i, param] of params.entries()) {
             const type = handler.paramTypes[i];
-            const index = store({ tag: 'param', index: i, type })
-            scope.let(binding(param.binding), index, type)
+            scope.let(binding(param.binding), i, type, 'locals')
         }
-        let res = null
+        let res: IR2 | null = null
         for (const node of nodes) {
+            // TODO: drop unused stack results from previous expr
             res = stmt(node)
         }
-        if (res) currentBlock.push(load(res.index, res.type))
         const s = scope.pop();
         const resultBlock = currentBlock;
         currentBlock = parentBlock;
-        return { block: resultBlock.map(fix), type: res?.type ?? TYPES.void, index: s.block, changes: s.changes }
+        return { block: resultBlock, type: res?.type ?? TYPES.void, index: s.block, changes: s.changes }
     }
-    const tee = (value: IR2) => load(store(value), value.type)
 
     const rootBlock = block(body, params);
     handler.returnType.check(rootBlock.type);
@@ -366,30 +359,36 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
         return { tag: 'expr', expr: res } as const
     }
 
-    function expr(node: Expr): IR2 & { tag: 'load' } {
+    function expr(node: Expr): IR2 {
         switch (node.tag) {
             case 'int':
-                return tee({ tag: "const", value: node.value, type: TYPES.int })
+                return { tag: "const", value: node.value, type: TYPES.int }
             case 'float':
-                return tee({ tag: "const", value: node.value, type: TYPES.float })
+                return { tag: "const", value: node.value, type: TYPES.float }
             case 'string':
-                return tee({ tag: "const", value: module.internString(node.value), type: TYPES.string })
+                return { tag: "const", value: module.internString(node.value), type: TYPES.string }
             case 'boolean':
-                return tee({ tag: "const", value: node.value ? 1 : 0, type: TYPES.bool })
+                return { tag: "const", value: node.value ? 1 : 0, type: TYPES.bool }
             case 'identifier': {
                 const v = scope.get(node.value)
-                return load(v.index, v.type)
+                switch (v.location) {
+                    case 'locals':
+                        return { tag: 'get', index: v.index, type: v.type }
+                    case 'memory':
+                        return { tag: 'load', index: v.index, type: v.type }
+                }
             }
             case 'tuple': {
                 const items = node.items.map(expr)
                 const type = module.tuple(items.map(n => n.type))
-                return tee({ tag: 'tuple', items: items.map(fix), type })
+                return { tag: 'tuple', items, type }
             }
             case 'call': {
                 if (node.selector === 'ref') {
-                    const ref = expr(node.target);
-                    const type = new RefType(ref.type);
-                    return tee({ tag: 'ref', index: ref.index, type })
+                    const e = expr(node.target);
+                    const index = e.tag === 'load' ? e.index : store(e);
+                    const type = new RefType(e.type);
+                    return { tag: 'ref', index, type }
                 }
 
                 const tgt = callTarget(node.target)
@@ -407,14 +406,14 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                 for (const [i, paramType] of handler.paramTypes.entries()) {
                     paramType.check(args[i].type)
                 }
-                return tee({ tag: 'call', handler, args: args.map(fix), type: handler.returnType })
+                return { tag: 'call', handler, args, type: handler.returnType }
             }
             case 'do': {
                 const res = block(node.block)
                 for (const [name, { next }] of res.changes) {
                     scope.assign(name, next.index)
                 }
-                return tee({ tag: 'do', type: res.type, body: res })
+                return { tag: 'do', type: res.type, body: res }
             }
             case 'if': {
                 if (node.conds.length > 1) todo('else if')
@@ -429,17 +428,17 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                     const left = t.changes.get(k)?.next! ?? scope.get(k)
                     const right = e.changes.get(k)?.next! ?? scope.get(k)
                     const next = counter++
-                    t.block.push(fix({
+                    t.block.push({
                         tag: 'store', type: TYPES.void, index: next,
-                        value: fix({ tag: 'load', type: left.type, index: left.index })
-                    }))
-                    e.block.push(fix({
+                        value: { tag: 'load', type: left.type, index: left.index }
+                    })
+                    e.block.push({
                         tag: 'store', type: TYPES.void, index: next,
-                        value: fix({ tag: 'load', type: right.type, index: right.index })
-                    }))
+                        value: { tag: 'load', type: right.type, index: right.index }
+                    })
                     scope.assign(k, next)
                 }
-                return tee({ tag: 'if', cond: fix(c), then: t, else: e, type: t.type })
+                return { tag: 'if', cond: c, then: t, else: e, type: t.type }
             }
 
         }
@@ -450,23 +449,28 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
         return node.value
     }
 
-    function stmt(node: Stmt): IR2 & { tag: 'load' } | null {
+    function stmt(node: Stmt): IR2 | null {
         switch (node.tag) {
             case 'expr':
-                return expr(node.expr)
+                const e = expr(node.expr)
+                currentBlock.push(e)
+                return e
             case 'let': {
-                const { index, type } = expr(node.expr)
-                scope.let(binding(node.binding), index, type)
+                const e = expr(node.expr)
+                const index = store(e)
+                scope.let(binding(node.binding), index, e.type, 'memory')
                 return null;
             }
             case "assign":
                 if (node.target.tag === 'call' && node.target.args.length === 0) {
-                    expr({ tag: 'call', selector: `${node.target.selector}:`, target: node.target.target, args: [node.expr] })
+                    const e = expr({ tag: 'call', selector: `${node.target.selector}:`, target: node.target.target, args: [node.expr] })
+                    currentBlock.push(e)
                     return null
                 } else {
-                    const { index, type } = expr(node.expr)
+                    const e = expr(node.expr)
+                    const index = store(e)
                     const res = scope.assign(binding(node.target), index)
-                    res.type.check(type)
+                    res.type.check(e.type)
                     return null
                 }
             case 'while': {
@@ -481,10 +485,10 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                 const body2 = block(node.body)
                 // add changes to loop block
                 for (const [_, v] of body2.changes) {
-                    body2.block.push(fix({
+                    body2.block.push({
                         tag: 'store', type: TYPES.void, index: v.prev.index,
-                        value: fix({ tag: 'load', type: v.next.type, index: v.next.index })
-                    }))
+                        value: { tag: 'load', type: v.next.type, index: v.next.index }
+                    })
                 }
 
                 const cond = block([{ tag: 'expr', expr: node.cond }])
@@ -497,18 +501,54 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
     }
 }
 
+type CollectFn<State> = (pre: State, post: () => State, node: IR2) => State
+function collect<State>(node: IR2, state: State, fn: CollectFn<State>): State {
+    switch (node.tag) {
+        case 'const':
+        case 'get':
+        case 'load':
+        case 'ref':
+            return fn(state, () => state, node)
+        case 'let':
+        case 'store':
+        case 'drop':
+            return fn(state, () => collect(node.value, state, fn), node)
+        case 'call':
+            return fn(state, () => collectArr(node.args, state, fn), node)
+        case 'tuple':
+            return fn(state, () => collectArr(node.items, state, fn), node)
+        case 'do':
+            return fn(state, () => collectArr(node.body.block, state, fn), node)
+        case 'if':
+            return fn(state, () => {
+                const c = collect(node.cond, state, fn)
+                const t = collectArr(node.then.block, c, fn)
+                const e = collectArr(node.else.block, t, fn)
+                return e
+            }, node)
+        case 'while':
+            return fn(state, () => {
+                const c = collectArr(node.cond.block, state, fn)
+                const b = collectArr(node.body.block, c, fn)
+                return b
+            }, node)
+    }
+}
+function collectArr<State>(nodes: IR2[], state: State, fn: CollectFn<State>): State {
+    return nodes.reduce((prev, n) => collect(n, prev, fn), state)
+}
+
 function traverse(node: IR2, fn: (before: IR2, after: IR2) => IR2): IR2 {
     switch (node.tag) {
         case 'const':
         case 'get':
-        case 'param':
         case 'load':
         case 'ref':
             return fn(node, node)
         case 'let':
         case 'store':
         case 'drop':
-            return fn(node, { ...node, value: fix(traverse(node.value.fix, fn)) })
+            return fn(node, { ...node, value: traverse(node.value, fn) })
         case 'call':
             return fn(node, { ...node, args: traverseArr(node.args, fn) })
         case 'tuple':
@@ -517,7 +557,7 @@ function traverse(node: IR2, fn: (before: IR2, after: IR2) => IR2): IR2 {
             return fn(node, { ...node, body: traverseBlock(node.body, fn) })
         case 'if':
             return fn(node, {
-                tag: 'if', type: node.type, cond: fix(traverse(node.cond.fix, fn)),
+                tag: 'if', type: node.type, cond: traverse(node.cond, fn),
                 then: traverseBlock(node.then, fn), else: traverseBlock(node.else, fn),
             })
         case 'while':
@@ -525,22 +565,17 @@ function traverse(node: IR2, fn: (before: IR2, after: IR2) => IR2): IR2 {
     }
 }
 const traverseBlock = (block: Block, fn: (before: IR2, after: IR2) => IR2): Block => {
-    return { ...block, block: block.block.map(n => fix(traverse(n.fix, fn))) }
+    return { ...block, block: block.block.map(n => traverse(n, fn)) }
 }
-const traverseArr = (arr: { fix: IR2 }[], fn: (before: IR2, after: IR2) => IR2) =>
-    arr.map((n) => fix(traverse(n.fix, fn)))
-
-function countRefs(node: IR2): Set<number> {
-    const refs = new Set<number>()
-    traverse(node, (n) => {
-        if (n.tag === 'ref') refs.add(n.index)
-        return n
-    })
-    return refs
-}
+const traverseArr = (arr: IR2[], fn: (before: IR2, after: IR2) => IR2) =>
+    arr.map((n) => traverse(n, fn))
 
 function preferLocals(node: IR2) {
-    const refTaken = countRefs(node);
+    const refTaken = new Set(collect<number[]>(node, [], (_, state, node) => {
+        if (node.tag === 'ref') return [...state(), node.index]
+        return state()
+    }))
+
     return traverse(node, (_, node) => {
         switch (node.tag) {
             case 'load':
@@ -548,7 +583,6 @@ function preferLocals(node: IR2) {
                 return { tag: 'get', index: node.index, type: node.type, }
             case 'store':
                 if (refTaken.has(node.index)) return node
-                // if (node.value.fix.tag === 'param') return { tag: 'void', type: TYPES.void, }
                 return { tag: 'let', index: node.index, value: node.value, type: TYPES.void, }
             default:
                 return node
@@ -563,7 +597,7 @@ function indexLets(node: IR2) {
         if (letIndex.has(node.index)) {
             letIndex.set(node.index, { tag: 'phi' })
         } else {
-            letIndex.set(node.index, node.value.fix);
+            letIndex.set(node.index, node.value);
         }
         return node
     })
@@ -578,7 +612,7 @@ function inlineGets(node: IR2) {
         if (!src) return node;
         switch (src.tag) {
             case 'const':
-            case 'param':
+            case 'tuple':
             case 'ref':
             case 'get':
                 return src
@@ -607,15 +641,15 @@ function pruneUnusedLets(node: IR2) {
         if (node.tag !== 'let') return node
         // TODO: handle single uses, tee
         if (getCounts.has(node.index)) return node
-        switch (node.value.fix.tag) {
+        switch (node.value.tag) {
             case 'let':
             case 'store':
             case 'drop':
-                return node.value.fix
+                return node.value
             case 'call':
             case 'if':
             case 'do':
-                if (node.type.sizeof() === 0) return node.value.fix;
+                if (node.type.sizeof() === 0) return node.value;
                 return { tag: 'drop', value: node.value, type: TYPES.void, }
             default:
                 return voidIR
@@ -624,13 +658,12 @@ function pruneUnusedLets(node: IR2) {
     return traverse(pruned, (_, node) => {
         switch (node.tag) {
             case 'get':
-            case 'param':
             case 'load':
                 if (!node.type.valtype().length) return voidIR
                 return node
             case 'let':
             case 'store':
-                if (!node.value.fix.type.valtype().length) return node.value.fix
+                if (!node.value.type.valtype().length) return node.value
                 return node
             default:
                 return node
@@ -644,10 +677,10 @@ function assignMemory(node: IR2, paramCount: number) {
     traverse(node, (node) => {
         switch (node.tag) {
             case 'store':
-                usedMemory.set(node.index, node.value.fix.type)
+                usedMemory.set(node.index, node.value.type)
                 break
             case 'let':
-                usedLocals.set(node.index, node.value.fix.type)
+                usedLocals.set(node.index, node.value.type)
                 break
         }
         return node
@@ -708,9 +741,8 @@ function compile2(
                 if (node.type.sizeof() === 0) { return [] }
                 return [`${node.value}`, node.type.instr().const, ...node.type.bytes(node.value)]
             case 'tuple':
-                return [`(`, ...node.items.flatMap((n) => wasm(n.fix)), `)`]
+                return [`(`, ...node.items.flatMap(wasm), `)`]
             case 'get':
-            case 'param':
                 return [`%${node.index}`, instr.local.get, ...localidx(locals.get(node.index)!)]
             case 'ref':
                 return [`ref %${node.index}`, ...SP, refInstr.const, ...i32(offsets.get(node.index)), refInstr.add]
@@ -718,19 +750,19 @@ function compile2(
                 return [`load %${node.index}`, ...SP, node.type.instr().load, ...memarg(0, offsets.get(node.index))]
             case 'let':
                 return [
-                    `%${node.index} = `, ...wasm(node.value.fix), ";",
+                    `%${node.index} = `, ...wasm(node.value), ";",
                     instr.local.set, ...localidx(locals.get(node.index)!)
                 ]
             case 'store':
                 return [
-                    `store %${node.index}`, ...SP, "=", ...wasm(node.value.fix), ";",
-                    node.value.fix.type.instr().store, ...memarg(0, offsets.get(node.index)),
+                    `store %${node.index}`, ...SP, "=", ...wasm(node.value), ";",
+                    node.value.type.instr().store, ...memarg(0, offsets.get(node.index)),
                 ]
             case 'drop':
-                return [`drop {`, ...wasm(node.value.fix), "}", instr.drop]
+                return [`drop {`, ...wasm(node.value), "}", instr.drop]
             case 'call':
                 return [
-                    `call ${node.handler.selector} (`, ...node.args.flatMap(n => wasm(n.fix)), ')',
+                    `call ${node.handler.selector} (`, ...node.args.flatMap(wasm), ')',
                     ...(node.handler.tag === 'primitive'
                         ? node.handler.bytes
                         : [instr.call, ...funcidx(node.handler.funcidx)])
@@ -739,7 +771,7 @@ function compile2(
                 return ['{', ...wasmBlock(node.body), '}']
             case 'if':
                 return [
-                    `if`, ...wasm(node.cond.fix), instr.if, node.type.blocktype(), '{',
+                    `if`, ...wasm(node.cond), instr.if, node.type.blocktype(), '{',
                     ...wasmBlock(node.then),
                     `} else`, instr.else, `{`,
                     ...wasmBlock(node.else),
@@ -758,7 +790,7 @@ function compile2(
         }
 
         function wasmBlock(block: Block): LogBytes {
-            return block.block.flatMap(n => wasm(n.fix))
+            return block.block.flatMap(wasm)
         }
     }
 
