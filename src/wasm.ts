@@ -84,6 +84,13 @@ export function i32(v: number): Bytes {
     return sleb128(v);
 }
 
+export function f64(v: number): Bytes {
+    const buf = new ArrayBuffer(8)
+    const view = new DataView(buf)
+    view.setFloat64(0, v, true)
+    return [...new Uint8Array(buf)]
+}
+
 export function section(id: number, contents: Bytes): Bytes {
     const sizeInBytes = contents.length
     return [id, ...u32(sizeInBytes), ...contents]
@@ -288,7 +295,30 @@ export const instr = {
     },
     i64: { 'const': 0x42 },
     f32: { 'const': 0x43 },
-    f64: { 'const': 0x44 },
+    f64: {
+        load: 0x2b,
+        store: 0x39,
+        const: 0x44,
+        eq: 0x61,
+        ne: 0x62,
+        lt: 0x63,
+        gt: 0x64,
+        le: 0x65,
+        ge: 0x66,
+        neg: 0x9a,
+        ceil: 0x9b,
+        floor: 0x9c,
+        trunc: 0x9d,
+        nearest: 0x9e,
+        sqrt: 0x9f,
+        add: 0xa0,
+        sub: 0xa1,
+        mul: 0xa2,
+        div: 0xa3,
+        min: 0xa4,
+        max: 0xa5,
+        copysign: 0xa6,
+    },
     local: { get: 0x20, set: 0x21, tee: 0x22 },
 }
 

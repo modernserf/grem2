@@ -222,3 +222,19 @@ test('imports', () => {
     // mod.logs()
     assert.throws(() => { mod.panics() })
 })
+
+test("floats", () => {
+    const mod = compile(`
+        module main:
+        
+        on {idiv} int:
+            3 / 2
+
+        on {fdiv} float:
+            3.0 / 2.0 
+
+        end
+    `)
+    assert.deepEqual(mod.idiv(), 1)
+    assert.deepEqual(mod.fdiv(), 1.5)
+})

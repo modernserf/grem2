@@ -2,7 +2,8 @@
 type TokenInfo = {}
 type Token = TokenInfo & (
     | { tag: 'eof' }
-    | { tag: 'number', value: number }
+    | { tag: 'int', value: number }
+    | { tag: 'float', value: number }
     | { tag: 'string', value: string }
     | { tag: 'identifier', value: string }
     | { tag: 'keyword', value: string }
@@ -15,7 +16,7 @@ const keywords = new Set(["let", "module", "else", "if", "end", "on", "true", "f
 
 export class Lexer {
     indents: number[] = [0];
-    re = /(?<whitespace>\s+)|(?<comment>\/\/[^\n]*)|(?<number>-?\d+(\.\d+)?)|"(?<string>(\\"|[^"])*)"|(?<identifier>[a-zA-Z][a-zA-Z_0-9]*)|_(?<identUnderscore>(\\_|[^_\n])*)_|(?<operator>[-~!@$%^&*+|<>.,/=]+)|(?<punctuation>:=|[\[\]\(\)\{\}:;?])|(?<error>(.))/y;
+    re = /(?<whitespace>\s+)|(?<comment>\/\/[^\n]*)|(?<float>-?\d*\.\d+)|(?<int>-?\d+)|"(?<string>(\\"|[^"])*)"|(?<identifier>[a-zA-Z][a-zA-Z_0-9]*)|_(?<identUnderscore>(\\_|[^_\n])*)_|(?<operator>[-~!@$%^&*+|<>.,/=]+)|(?<punctuation>:=|[\[\]\(\)\{\}:;?])|(?<error>(.))/y;
     str: string;
     lastError = '';
     static lex(str: string) {
@@ -52,9 +53,10 @@ export class Lexer {
             yield { tag: 'error', error: this.lastError }
             this.lastError = ''
         }
-
-        if (res.number) {
-            yield { tag: 'number', value: parseFloat(res.number) }
+        if (res.float) {
+            yield { tag: 'float', value: parseFloat(res.float) }
+        } else if (res.int) {
+            yield { tag: 'int', value: parseInt(res.int, 10) }
         } else if (res.string) {
             yield { tag: 'string', value: res.string }
         } else if (res.identifier) {
@@ -84,7 +86,8 @@ export type Stmt =
     | { tag: 'while', cond: Expr, body: Stmt[] }
 
 export type Expr =
-    | { tag: 'number', value: number }
+    | { tag: 'int', value: number }
+    | { tag: 'float', value: number }
     | { tag: 'string', value: string }
     | { tag: 'boolean', value: boolean }
     | { tag: 'identifier', value: string }
@@ -138,10 +141,15 @@ export class Parser {
         if (!tok) return null
         return { tag: 'identifier', value: tok.value }
     }
-    numExpr(): Expr | null {
-        const tok = this.tok('number')
+    intExpr(): Expr | null {
+        const tok = this.tok('int')
         if (!tok) return null
-        return { tag: 'number', value: tok.value }
+        return { tag: 'int', value: tok.value }
+    }
+    floatExpr(): Expr | null {
+        const tok = this.tok('float')
+        if (!tok) return null
+        return { tag: 'float', value: tok.value }
     }
     boolExpr(): Expr | null {
         if (this.kw('true')) return { tag: 'boolean', value: true }
@@ -185,7 +193,8 @@ export class Parser {
     }
     baseExpr(): Expr | null {
         return this.identifierExpr()
-            ?? this.numExpr()
+            ?? this.intExpr()
+            ?? this.floatExpr()
             ?? this.boolExpr()
             ?? this.stringExpr()
             ?? this.parenExpr()
@@ -198,7 +207,7 @@ export class Parser {
         while (true) {
             const part = this.tok('identifier')?.value
                 ?? this.tok('keyword')?.value
-                ?? this.tok('number')?.value.toString();
+                ?? this.tok('int')?.value.toString()
             if (part === undefined) break
             parts.push(part)
         }
