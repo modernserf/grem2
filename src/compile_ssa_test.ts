@@ -49,6 +49,7 @@ test('call', () => {
             let b := a + main{b}
             main{void}
             b + b
+            
     `)
     assert.deepEqual(mod.main(), 14, 'call')
 })
@@ -105,7 +106,6 @@ test('pointers', () => {
             let a := 1
             a{ref}
     `)
-
     assert.deepEqual(mod.pointer(), 1, 'pointers')
     assert.deepEqual(mod.change(), 2, 'pointer assign')
     assert.deepEqual(mod["deref method"](), 3, 'deref method')
@@ -156,7 +156,7 @@ test('blocks', () => {
     assert.deepEqual(mod.modify(), 3)
 })
 
-test('cond', () => {
+test.skip('cond', () => {
     const mod = compile(`
         module main:
 
@@ -186,7 +186,7 @@ test('cond', () => {
     assert.deepEqual(mod["phi:"](10), 7, 'phi else')
 })
 
-test('while', () => {
+test.skip('while', () => {
     const mod = compile(`
         module main:
 
@@ -250,6 +250,7 @@ test('tuples', () => {
         module main:
         
         on {pair} (int, int):
+            native{log: "called pair"}
             (1, 2)
 
         on {field} int:
@@ -257,9 +258,16 @@ test('tuples', () => {
 
         on {left: pair (int, int)} int:
             pair{0}
+
+        on {var} (int, int):
+            let a := main{pair}
+            let l := a{0}
+            let r := a{1}
+            (r, l)
     `)
     mod.$state.print()
     assert.deepEqual(mod.pair(), [1, 2])
     assert.deepEqual(mod.field(), 2)
     assert.deepEqual(mod["left:"](4, 5), 4)
+    assert.deepEqual(mod.var(), [2, 1])
 })

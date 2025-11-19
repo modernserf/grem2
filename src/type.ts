@@ -6,8 +6,8 @@ function expectedType(e: Type, r: Type) {
     expected(e.name(), r.name())
 }
 
-export type Handler = { paramTypes: Type[], returnType: Type, selector?: string } & (
-    | { tag: 'primitive', bytes: Bytes, sync?: boolean }
+export type Handler = { paramTypes: Type[], returnType: Type, selector?: string, pure?: boolean } & (
+    | { tag: 'primitive', bytes: Bytes }
     | { tag: 'func', funcidx: number }
     | { tag: 'field', field: number }
 )
@@ -21,6 +21,8 @@ export interface Type {
     sizeof(): number; // -- memory size, is void
     blocktype(): number; // -- if exprs
     bytes(value: any): Bytes; // -- const
+
+    words(): Type[]
 }
 
 type PrimitiveTypeConfig = {
@@ -61,6 +63,9 @@ class PrimitiveType implements Type {
     bytes(value: number) {
         return this.config.bytes(value)
     }
+    words() {
+        return [this]
+    }
 }
 
 export const TYPES: Record<string, PrimitiveType> = {
@@ -72,7 +77,7 @@ export const TYPES: Record<string, PrimitiveType> = {
     string: new PrimitiveType({ name: 'string', valtype: valtype.i32, blocktype: blocktype.i32, sizeof: 4, instr: instr.i32, bytes: i32 }),
 }
 
-const addSelector = ([selector, handler]: any): [string, Handler] => [selector, { ...handler, selector }];
+const addSelector = ([selector, handler]: any): [string, Handler] => [selector, { ...handler, selector, pure: true }];
 TYPES.int.handlers = new Map([
     ["+:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.add] }],
     ["-:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.sub] },],
@@ -115,11 +120,11 @@ export class RefType implements Type {
         this.handlers = new Map([
             ['deref', {
                 tag: 'primitive', paramTypes: [this], returnType: refType,
-                bytes: [instr.i32.load, ...memarg(0, 0)], selector: "deref",
+                bytes: [instr.i32.load, ...memarg(0, 0)], selector: "deref", impure: true,
             }],
             ['deref:', {
                 tag: 'primitive', paramTypes: [this, refType], returnType: TYPES.void,
-                bytes: [instr.i32.store, ...memarg(0, 0)], selector: "deref:",
+                bytes: [instr.i32.store, ...memarg(0, 0)], selector: "deref:", impure: true,
             }]
         ])
     }
@@ -145,6 +150,9 @@ export class RefType implements Type {
     }
     bytes(value: number) {
         return i32(value)
+    }
+    words() {
+        return [this]
     }
 }
 
@@ -187,5 +195,8 @@ export class TupleType implements Type {
     }
     bytes(values: number[]): Bytes {
         return values.map((val, i) => this.items[i].bytes(val)).flat()
+    }
+    words() {
+        return this.items.flatMap(t => t.words())
     }
 }

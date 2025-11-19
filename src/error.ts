@@ -1,3 +1,6 @@
+export function err(message: string): never {
+    throw new Error(message);
+}
 export function unreachable(): never {
     throw new Error('unreachable');
 }
