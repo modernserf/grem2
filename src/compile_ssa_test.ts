@@ -250,7 +250,6 @@ test('tuples', () => {
         module main:
         
         on {pair} (int, int):
-            native{log: "called pair"}
             (1, 2)
 
         on {field} int:
@@ -264,10 +263,36 @@ test('tuples', () => {
             let l := a{0}
             let r := a{1}
             (r, l)
+
+        on {nested} ((int, int), int):
+            let a := (main{pair}, (20, 40))
+            let r := a{1}
+            let ll := a{0}{0}
+            (r, ll)
+
+        on {ptr} (int, int):
+            let a := (10, 20)
+            let b := a{ref}
+
+            a
+
+        on {swap: ptr (int, int){ref}}:
+            let l := ptr{deref}{0}
+            let r := ptr{deref}{1}
+            ptr{deref} := (r, l) 
+
+        on {use swap} (int, int):
+            let pair := (10, 20)
+            main{swap: pair{ref}}
+            
+            pair
     `)
     mod.$state.print()
     assert.deepEqual(mod.pair(), [1, 2])
     assert.deepEqual(mod.field(), 2)
     assert.deepEqual(mod["left:"](4, 5), 4)
     assert.deepEqual(mod.var(), [2, 1])
+    assert.deepEqual(mod.nested(), [20, 40, 1])
+    assert.deepEqual(mod.ptr(), [10, 20])
+    assert.deepEqual(mod["use swap"](), [20, 10])
 })

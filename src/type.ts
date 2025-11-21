@@ -2,7 +2,7 @@ import { todo, expected } from "./error.ts";
 import { instr, valtype, memarg, i32, f64, blocktype } from "./wasm.ts"
 import type { Bytes } from './wasm.ts';
 
-function expectedType(e: Type, r: Type) {
+function expectedType(e: Type, r: Type): never {
     expected(e.name(), r.name())
 }
 
@@ -115,18 +115,13 @@ export const refInstr = instr.i32;
 export class RefType implements Type {
     refType: Type;
     handlers: Map<string, Handler>;
+    static unwrap(t: Type) {
+        if (t instanceof RefType) return t.refType;
+        expected('ref', t.name())
+    }
     constructor(refType: Type) {
         this.refType = refType
-        this.handlers = new Map([
-            ['deref', {
-                tag: 'primitive', paramTypes: [this], returnType: refType,
-                bytes: [instr.i32.load, ...memarg(0, 0)], selector: "deref", impure: true,
-            }],
-            ['deref:', {
-                tag: 'primitive', paramTypes: [this, refType], returnType: TYPES.void,
-                bytes: [instr.i32.store, ...memarg(0, 0)], selector: "deref:", impure: true,
-            }]
-        ])
+        this.handlers = new Map([])
     }
     getHandler(selector: string) {
         return this.handlers.get(selector)
@@ -158,6 +153,10 @@ export class RefType implements Type {
 
 export class TupleType implements Type {
     items: Type[]
+    static unpackFields(t: Type): Type[] {
+        if (t instanceof TupleType) return t.items
+        expected('tuple', t.name())
+    }
     constructor(items: Type[]) {
         this.items = items;
     }

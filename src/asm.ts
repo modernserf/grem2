@@ -1,0 +1,212 @@
+import { todo, unreachable } from "./error.ts"
+import { refInstr, RefType, TupleType, TYPES, } from "./type.ts"
+import { func, funcidx, globalidx, i32, instr, localidx, memarg, locals as locals_, valtype, } from "./wasm.ts"
+import { IRGraph } from "./ir.ts";
+
+type Id = number;
+type BlockId = number;
+type Bytes = number[];
+type LogBytes = Array<number | string>;
+
+// load /store utility fns for getting things on/off stack, one word at a time 
+const ptrType = new RefType(TYPES.int);
+export const memoryUtils = {
+    load_i32: {
+        funcidx: -1,
+        paramTypes: [ptrType],
+        returnType: new TupleType([TYPES.int, ptrType]),
+        code: func([], [
+            instr.local.get, 0, instr.i32.load, ...memarg(0, 0),
+            instr.local.get, 0, instr.i32.const, 4, instr.i32.add, instr.end,
+        ])
+    },
+    load_f64: {
+        funcidx: -1,
+        paramTypes: [ptrType],
+        returnType: new TupleType([TYPES.float, ptrType]),
+        code: func([], [
+            instr.local.get, 0, instr.f64.load, ...memarg(0, 0),
+            instr.local.get, 0, instr.i32.const, 8, instr.i32.add, instr.end,
+        ])
+    },
+    store_i32_end: {
+        funcidx: -1,
+        paramTypes: [TYPES.int, ptrType],
+        returnType: ptrType,
+        code: func([], [
+            instr.local.get, 1, instr.i32.const, 4, instr.i32.sub, instr.local.tee, 1,
+            instr.local.get, 0, instr.i32.store, ...memarg(0, 0),
+            instr.local.get, 1, instr.end,
+        ])
+    },
+    store_f64_end: {
+        funcidx: -1,
+        paramTypes: [TYPES.float, ptrType],
+        returnType: ptrType,
+        code: func([], [
+            instr.local.get, 1, instr.i32.const, 8, instr.i32.sub, instr.local.tee, 1,
+            instr.local.get, 0, instr.f64.store, ...memarg(0, 0),
+            instr.local.get, 1, instr.end,
+        ])
+    }
+}
+
+export class Asm {
+    visited = new Set<Id>();
+    _sp: number;
+    _locals: Map<Id, number[]>;
+    _offsets: Map<Id, number>;
+    _graph: IRGraph;
+    static assemble(graph: IRGraph, sp: number) {
+        const { locals, localCounts } = graph.allocateLocals();
+        const { offsets, stackOffset } = graph.allocateStackMemory();
+        const ctx = new Asm(graph, sp, locals, offsets)
+        return ctx.wasmFunc(localCounts, stackOffset)
+    }
+    constructor(graph: IRGraph, sp: number, locals: Map<Id, number[]>, offsets: Map<Id, number>) {
+        this._graph = graph;
+        this._sp = sp;
+        this._locals = locals;
+        this._offsets = offsets;
+    }
+    sp(): LogBytes {
+        return [instr.global.get, ...globalidx(this._sp)]
+    }
+    drop(index: Id): LogBytes {
+        return this._locals.get(index)!.map(_ => instr.drop)
+    }
+    get(index: Id): LogBytes {
+        return this._locals.get(index)!.flatMap(idx => [instr.local.get, ...localidx(idx)])
+    }
+    set(index: Id): LogBytes {
+        return this._locals.get(index)!.toReversed().flatMap(idx => [instr.local.set, ...localidx(idx)])
+    }
+    extract(target: Id, idx: Id, field: number): LogBytes {
+        const fields = TupleType.unpackFields(this._graph.typeof(target))
+        return [
+            ...[...fields.entries()].toReversed()
+                .flatMap(([i, _]) => i === field ? this.set(idx) : this.drop(idx)),
+            ...this.get(idx),
+        ]
+    }
+    load(index: Id) {
+        const fns = new Map([
+            [valtype.i32, memoryUtils.load_i32.funcidx],
+            [valtype.f64, memoryUtils.load_f64.funcidx],
+        ])
+        const out = []
+        for (const word of this._graph.typeof(index).words()) {
+            out.push(instr.call, ...funcidx(fns.get(word.valtype()[0])!))
+        }
+        out.push(instr.drop)
+        return out;
+    }
+    store(valueIndex: Id) {
+        const fns = new Map([
+            [valtype.i32, memoryUtils.store_i32_end.funcidx],
+            [valtype.f64, memoryUtils.store_f64_end.funcidx],
+        ])
+        const t = this._graph.typeof(valueIndex);
+        const out = [
+            // move pointer to end of struct
+            instr.i32.const, ...i32(t.sizeof()), instr.i32.add,
+        ]
+        for (const word of t.words()) {
+            out.push(instr.call, ...funcidx(fns.get(word.valtype()[0])!))
+        }
+        out.push(instr.drop)
+        return out;
+    }
+    offset(index: Id): LogBytes {
+        return i32(this._offsets.get(index)!)
+    }
+    visit(index: Id): boolean {
+        if (this.visited.has(index)) return false
+        this.visited.add(index)
+        return true
+    }
+    wasmNode(idx: Id): LogBytes {
+        return this._graph.mapIR(idx, (before, node, idx): LogBytes => {
+            if (this.visited.has(idx)) return [`%${idx}`, ...this.get(idx)];
+
+            switch (node.tag) {
+                case "tuple":
+                    return [`(`, ...node.items.flat(), `)`]
+                case "param":
+                    return [`%${idx}`, ...this.get(idx)];
+                case "const":
+                    return [
+                        `${node.value} : ${node.type.name()}`,
+                        node.type.instr().const, ...node.type.bytes(node.value)
+                    ]
+                case "alloca":
+                    return [
+                        `alloca ${node.valueType.name()}`,
+                        ...this.sp(), refInstr.const, ...this.offset(idx), refInstr.add,
+                    ]
+                case "call":
+                    return [
+                        `call ${node.handler.selector} (`, ...node.args.flat(), `)`,
+                        ...({
+                            primitive: () => (node.handler as any).bytes,
+                            func: () => [instr.call, ...funcidx((node.handler as any).funcidx)],
+                            field: () => unreachable()
+                        }[node.handler.tag]())
+                    ];
+                case "load":
+                    return [`load`, ...node.ptr, ...this.load(idx)]
+                case "store":
+                    return [`store`, ...node.value, '->', ...node.ptr, ...this.store((before as any).value)]
+                case "do":
+                    return [`{`, ...this.wasmBlock(node.block), `}`]
+                case "extract":
+                    return [
+                        `extract ${node.field}`, ...node.target,
+                        ...this.extract((before as any).target, idx, node.field),
+                    ]
+                case "if":
+                case "while":
+                    todo()
+            }
+        })
+    }
+    wasmBlock(idx: BlockId): LogBytes {
+        const block = this._graph.blocks[idx]
+        if (block.length === 0) return []
+        const out = []
+        for (const id of block.slice(0, -1)) {
+            const node = this._graph.values[id]
+            const wasm = this.wasmNode(id)
+            if (node.type.sizeof() > 0) {
+                if (this.visit(id)) {
+                    out.push([`%${id} =`, ...wasm, `;`, ...this.set(id)])
+                }
+            } else {
+                out.push([...wasm, ';'])
+            }
+        }
+        out.push(this.wasmNode(block.at(-1)!))
+        return out.flat()
+    }
+    wasmFunc(localCounts: Map<number, number>, stackOffset: number): { bytes: Bytes, logBytes: LogBytes } {
+        const logBytes = [
+            ...(stackOffset ? [
+                ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.sub,
+                instr.global.set, ...globalidx(this._sp),
+            ] : []),
+            ...this.wasmBlock(0),
+            ...(stackOffset ? [
+                ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.add,
+                instr.global.set, ...globalidx(this._sp),
+            ] : []),
+            instr.end,
+        ]
+        const bytes = func(
+            [...localCounts]
+                .filter(([_, count]) => count > 0)
+                .map(([valtype, count]) => locals_(count, valtype)),
+            logBytes.filter(b => typeof b === 'number')
+        )
+        return { bytes, logBytes }
+    }
+}

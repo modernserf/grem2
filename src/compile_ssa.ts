@@ -10,6 +10,7 @@ import { todo, unknown, expected } from "./error.ts";
 import { refInstr, RefType, TupleType, TYPES } from "./type.ts";
 import type { Type, Handler } from "./type.ts";
 import { IRGraph } from './ir.ts'
+import { Asm, memoryUtils } from "./asm.ts";
 
 type ModuleType =
     | { tag: 'func', paramTypes: Type[], returnType: Type }
@@ -76,7 +77,8 @@ const STACK_BASE = 1024;
 
 export class ModuleCompiler {
     modules = new Map<string, IModule>([
-        ['native', { handlers: new Map() }]
+        ['native', { handlers: new Map() }],
+        ['memory', { handlers: new Map() }]
     ]);
     handlers: Map<string, Handler> = new Map([
         ["assert:", {
@@ -124,10 +126,21 @@ export class ModuleCompiler {
         // TODO: register tuple type so it can be used as blocktype
         return new TupleType(items)
     }
+    loadUtils() {
+        for (const ref of Object.values(memoryUtils)) {
+            const { returnType, paramTypes } = ref;
+            const typeidx = this.types.length;
+            ref.funcidx = this.funcs.length + this.imports.length;
+            this.types.push({ tag: 'func', returnType, paramTypes })
+            this.funcs.push({ typeidx });
+            this.codes.push(ref.code);
+        }
+    }
     compile(m: ASTModule, imports: Import[]): Bytes {
         const name = m.name.tag === 'identifier' ? m.name.value : expected('identifier', m.name.tag);
         this.modules.set(name, this);
         this.loadImports(imports);
+        this.loadUtils();
         this.checkDecls(m.body);
         this.compileHandlers(m.body);
 
@@ -206,18 +219,16 @@ export class ModuleCompiler {
                 todo('type expr')
         }
     }
-    // compiledHandlers: IR[] = [];
     logBytes: Array<number | string>[] = [];
     compileHandlers(body: Decl[]) {
         for (const decl of body) {
             switch (decl.tag) {
                 case 'on': {
                     const handler = this.handlers.get(decl.selector)!
-                    const graph: IRGraph = ir2Builder(this, handler, decl.params, decl.body);
-                    const res = graph.wasmFunc(this.globals.sp.index);
-                    this.codes.push(res.bytes);
-                    // this.compiledHandlers.push(node);
-                    this.logBytes.push(['func', decl.selector, '{\n', ...res.logBytes, '\n}']);
+                    const graph = ir2Builder(this, handler, decl.params, decl.body);
+                    const { bytes, logBytes } = Asm.assemble(graph, this.globals.sp.index)
+                    this.codes.push(bytes);
+                    this.logBytes.push(['func', decl.selector, '{\n', ...logBytes, '\n}']);
                 }
             }
         }
@@ -231,8 +242,9 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
     return graph;
 
     function param(type: Type) {
-        if (type instanceof TupleType) {
-            const items = type.items.map(item => graph.value({ tag: 'param', type: item }))
+        const words = type.words()
+        if (words.length > 1) {
+            const items = words.map(item => graph.value({ tag: 'param', type: item }))
             return graph.value({ tag: 'tuple', items, type })
         } else {
             return graph.value({ tag: 'param', type })
@@ -252,7 +264,7 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
         let res = 0;
         for (const node of nodes) {
             res = stmt(node)
-            graph.tryCommit(res)
+            graph.stmt(res)
         }
         return graph.endScope(res)
     }
@@ -282,9 +294,20 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
             case 'tuple':
                 return graph.tuple(node.items.map(expr))
             case 'call': {
+                // TODO: maybe these should be custom syntax instead of calls
                 if (node.selector === 'ref') {
                     const binding = node.target.tag === 'identifier' ? node.target.value : undefined
                     return graph.ref(expr(node.target), binding);
+                }
+                if (node.selector === 'deref') {
+                    const ptr = expr(node.target);
+                    const type = RefType.unwrap(graph.typeof(ptr))
+                    return graph.value({ tag: 'load', type, ptr })
+                }
+                if (node.selector === 'deref:') {
+                    const ptr = expr(node.target);
+                    const value = expr(node.args[0]);
+                    return graph.value({ tag: 'store', type: TYPES.void, ptr, value })
                 }
 
                 const tgt = callTarget(node.target)

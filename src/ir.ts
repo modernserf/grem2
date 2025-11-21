@@ -1,10 +1,7 @@
-import { err, todo, unreachable } from "./error.ts"
-import { refInstr, RefType, TupleType, TYPES } from "./type.ts"
+import { err } from "./error.ts"
+import { RefType, TupleType, TYPES } from "./type.ts"
 import type { Type, Handler } from "./type.ts"
-import { func, funcidx, globalidx, i32, instr, localidx, memarg, locals as locals_, valtype, } from "./wasm.ts"
-
-type Bytes = number[]
-type LogBytes = Array<number | string>;
+import { valtype, } from "./wasm.ts"
 
 type Id = number
 type BlockId = number
@@ -20,8 +17,9 @@ type IRValueOf<T> = { type: Type } & (
     | { tag: 'do', block: BlockId }
     | { tag: 'if', cond: T, then: BlockId, else: BlockId }
     | { tag: 'while', cond: T, block: BlockId }
-    | { tag: 'swap' }
 )
+
+type MapIR<T, U> = (pre: IRValueOf<T>, post: IRValueOf<U>, index: Id) => U
 
 type IRValue = IRValueOf<Id>
 type IRBlock = Id[];
@@ -74,8 +72,8 @@ export class IRGraph {
         return this.value({ tag: 'if', cond, then, else: else_, type })
     }
 
-    tryCommit(idx: number) {
-        if (this.shouldCommit(idx)) this.currentBlock().push(idx)
+    stmt(idx: number) {
+        this.currentBlock().push(idx)
     }
     define(name: string, index: Id): Id {
         this.top().vars.set(name, index)
@@ -125,7 +123,6 @@ export class IRGraph {
             case "const":
             case "alloca":
             case "param":
-            case "swap":
             case "do":
                 return fn(node, node, idx)
             case "tuple":
@@ -142,27 +139,6 @@ export class IRGraph {
             case "while":
                 return fn(node, { ...node, cond: this.mapIR(node.cond, fn) }, idx)
         }
-    }
-    // This should be done as an optimization pass instead of inline
-    shouldCommit(idx: Id): boolean {
-        return true
-        // return this.mapIR(idx, (_, node) => {
-        //     switch (node.tag) {
-        //         case 'const':
-        //         case "param":
-        //         case 'load':
-        //         case 'local':
-        //             return false;
-        //         // case 'field':
-        //         //     return node.target;
-        //         case "tuple":
-        //             return node.items.some(Boolean)
-        //         case 'call':
-        //             return !node.handler.pure || node.args.some(Boolean)
-        //         default:
-        //             return true
-        //     }
-        // })
     }
     allocateLocals(): { locals: Map<Id, number[]>, localCounts: Map<number, number> } {
         // locals are numbered -- first params, then locals grouped by valtype.
@@ -221,7 +197,7 @@ export class IRGraph {
             ])
         }
     }
-    allocateStackMemory() {
+    allocateStackMemory(): { offsets: Map<Id, number>, stackOffset: number } {
         let stackOffset = 0
         const offsets = new Map<Id, number>
         for (const [i, node] of this.values.entries()) {
@@ -232,140 +208,4 @@ export class IRGraph {
         }
         return { offsets, stackOffset }
     }
-    wasmFunc(sp: number): { bytes: Bytes, logBytes: LogBytes } {
-        const { locals, localCounts } = this.allocateLocals();
-        const { offsets, stackOffset } = this.allocateStackMemory();
-        const ctx = new CompileCtx(sp, locals, offsets)
-
-        // console.log({ locals, localCounts, offsets, stackOffset })
-
-        const logBytes = [
-            ...(stackOffset ? [
-                ...ctx.wSP(), refInstr.const, ...i32(stackOffset), refInstr.sub,
-                instr.global.set, ...globalidx(sp),
-            ] : []),
-            ...this.wasmBlock(0, ctx),
-            ...(stackOffset ? [
-                ...ctx.wSP(), refInstr.const, ...i32(stackOffset), refInstr.add,
-                instr.global.set, ...globalidx(sp),
-            ] : []),
-            instr.end,
-        ]
-
-        const bytes = func(
-            [...localCounts]
-                .filter(([_, count]) => count > 0)
-                .map(([valtype, count]) => locals_(count, valtype)),
-            logBytes.filter(b => typeof b === 'number')
-        )
-
-        return { bytes, logBytes }
-    }
-    wasmNode(idx: Id, ctx: CompileCtx): LogBytes {
-        return this.mapIR(idx, (before, node, idx): LogBytes => {
-            if (ctx.hasVisited(idx)) return [`%${idx}`, ...ctx.wGet(idx)];
-
-            switch (node.tag) {
-                case "const":
-                    return [
-                        `${node.value} : ${node.type.name()}`,
-                        node.type.instr().const, ...node.type.bytes(node.value)
-                    ]
-                case "alloca":
-                    return [
-                        `alloca ${node.valueType.name()}`, ...ctx.wSP(),
-                        refInstr.const, ...ctx.wOffset(idx), refInstr.add]
-                case "call":
-                    return [
-                        `call ${node.handler.selector} (`, ...node.args.flat(), `)`,
-                        ...({
-                            primitive: () => (node.handler as any).bytes,
-                            func: () => [instr.call, ...funcidx((node.handler as any).funcidx)],
-                            field: () => unreachable()
-                        }[node.handler.tag]())
-                    ];
-                case "tuple":
-                    return [`(`, ...node.items.flat(), `)`]
-                case "load":
-                    return [`load`, ...node.ptr, node.type.instr().load, ...memarg(0, 0)]
-                case "param":
-                case "swap":
-                    return [`%${idx}`, ...ctx.wGet(idx)];
-                case "store":
-                    return [
-                        `store`, ...node.ptr, '=', ...node.value,
-                        this.typeof((before as any).value).instr().store, ...memarg(0, 0),
-                    ]
-                case "do":
-                    return [`{`, ...this.wasmBlock(node.block, ctx), `}`]
-                case "extract": {
-                    const t = this.typeof((before as any).target)
-                    if (!(t instanceof TupleType)) unreachable();
-                    return [
-                        `extract ${node.field}`, ...node.target,
-                        ...[...t.items.entries()].toReversed().flatMap(([i, _]) => i === node.field
-                            ? ctx.wSet(idx)
-                            : [instr.drop]),
-                        ...ctx.wGet(idx),
-                    ]
-                }
-                case "if":
-                case "while":
-                    todo()
-            }
-        })
-    }
-    wasmBlock(idx: BlockId, ctx: CompileCtx): LogBytes {
-        const block = this.blocks[idx]
-        if (block.length === 0) return []
-        const out = []
-        for (const id of block.slice(0, -1)) {
-            const node = this.values[id]
-            const valtype = node.type.valtype()
-            const wasm = this.wasmNode(id, ctx)
-            if (valtype.length) {
-                if (ctx.visit(id)) {
-                    out.push([`%${id} =`, ...wasm, `;`, ...ctx.wSet(id)])
-                }
-            } else {
-                out.push([...wasm, ';'])
-            }
-        }
-        out.push(this.wasmNode(block.at(-1)!, ctx))
-        return out.flat()
-    }
 }
-
-class CompileCtx {
-    _visited = new Set<Id>();
-    _sp: number;
-    _locals: Map<Id, number[]>;
-    _offsets: Map<Id, number>;
-    constructor(sp: number, locals: Map<Id, number[]>, offsets: Map<Id, number>) {
-        this._sp = sp;
-        this._locals = locals;
-        this._offsets = offsets;
-    }
-    wSP(): LogBytes {
-        return [instr.global.get, ...globalidx(this._sp)]
-    }
-    wGet(index: Id): LogBytes {
-        return this._locals.get(index)!.flatMap(idx => [instr.local.get, ...localidx(idx)])
-    }
-    wSet(index: Id): LogBytes {
-        return this._locals.get(index)!.toReversed().flatMap(idx => [instr.local.set, ...localidx(idx)])
-    }
-    wOffset(index: Id): LogBytes {
-        return i32(this._offsets.get(index)!)
-    }
-    visit(index: Id): boolean {
-        if (this._visited.has(index)) return false
-        this._visited.add(index)
-        return true
-    }
-    hasVisited(index: Id): boolean {
-        return this._visited.has(index)
-    }
-}
-
-type MapIR<T, U> = (pre: IRValueOf<T>, post: IRValueOf<U>, index: Id) => U
