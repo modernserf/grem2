@@ -1,5 +1,5 @@
-import { todo, expected } from "./error.ts";
-import { instr, valtype, memarg, i32, f64, blocktype } from "./wasm.ts"
+import { todo, expected, unreachable } from "./error.ts";
+import { instr, valtype, i32, f64, blocktype } from "./wasm.ts"
 import type { Bytes } from './wasm.ts';
 
 function expectedType(e: Type, r: Type): never {
@@ -161,11 +161,7 @@ export class TupleType implements Type {
         this.items = items;
     }
     getHandler(selector: string): Handler | undefined {
-        const idx = Number(selector)
-        if (Number.isNaN(idx)) return undefined
-        const t = this.items[idx]
-        if (!t) return undefined
-        return { tag: 'field', field: idx, paramTypes: [this], returnType: t, selector }
+        unreachable()
     }
     check(t: Type) {
         if (t instanceof TupleType && t.items.length === this.items.length) {
@@ -197,5 +193,13 @@ export class TupleType implements Type {
     }
     words() {
         return this.items.flatMap(t => t.words())
+    }
+    offsetAt(index: number) {
+        let offset = 0
+        for (const [i, field] of this.items.entries()) {
+            if (i === index) return offset
+            offset += field.sizeof()
+        }
+        unreachable()
     }
 }

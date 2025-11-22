@@ -14,6 +14,7 @@ type IRValueOf<T> = { type: Type } & (
     | { tag: 'alloca', valueType: Type }
     | { tag: 'load', ptr: T }
     | { tag: 'store', ptr: T, value: T }
+    | { tag: 'focus', ptr: T, field: number }
     | { tag: 'do', block: BlockId }
     | { tag: 'if', cond: T, then: BlockId, else: BlockId }
     | { tag: 'while', cond: T, block: BlockId }
@@ -135,6 +136,8 @@ export class IRGraph {
                 return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn) }, idx)
             case "store":
                 return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn), value: this.mapIR(node.value, fn) }, idx)
+            case 'focus':
+                return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn) }, idx)
             case "if":
             case "while":
                 return fn(node, { ...node, cond: this.mapIR(node.cond, fn) }, idx)

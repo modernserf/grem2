@@ -309,9 +309,25 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                     const value = expr(node.args[0]);
                     return graph.value({ tag: 'store', type: TYPES.void, ptr, value })
                 }
-
                 const tgt = callTarget(node.target)
                 const args = node.args.map(expr);
+
+                if (tgt.tag === 'expr' && (tgt.type instanceof TupleType)) {
+                    const field = Number(node.selector)
+                    if (Number.isNaN(field)) todo()
+                    const fieldType = tgt.type.items[field] ?? todo()
+                    return graph.extract(tgt.expr, field, fieldType)
+                }
+                if (tgt.tag === 'expr' &&
+                    (tgt.type instanceof RefType) &&
+                    (tgt.type.refType instanceof TupleType)) {
+
+                    const field = Number(node.selector)
+                    if (Number.isNaN(field)) todo()
+                    const fieldType = tgt.type.refType.items[field] ?? todo()
+                    return graph.value({ tag: 'focus', field, ptr: tgt.expr, type: new RefType(fieldType) })
+                }
+
                 let handler: Handler
                 switch (tgt.tag) {
                     case 'module':
@@ -321,9 +337,6 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                         args.unshift(tgt.expr)
                         handler = tgt.type.getHandler(node.selector) ?? unknown('handler', node.selector)
                         break
-                }
-                if (handler.tag === 'field') {
-                    return graph.extract(args[0], handler.field, handler.returnType)
                 }
                 return graph.call(handler, args)
             }

@@ -157,11 +157,16 @@ export class Asm {
                     return [`load`, ...node.ptr, ...this.load(idx)]
                 case "store":
                     return [`store`, ...node.value, '->', ...node.ptr, ...this.store((before as any).value)]
+                case 'focus': {
+                    const t = RefType.unwrap(this._graph.typeof((before as any).ptr)) as TupleType
+                    return [`focus`, ...node.ptr, `[${node.field}]`,
+                        instr.i32.const, ...i32(t.offsetAt(node.field)), instr.i32.add]
+                }
                 case "do":
                     return [`{`, ...this.wasmBlock(node.block), `}`]
                 case "extract":
                     return [
-                        `extract ${node.field}`, ...node.target,
+                        `extract`, ...node.target, `[${node.field}]`,
                         ...this.extract((before as any).target, idx, node.field),
                     ]
                 case "if":

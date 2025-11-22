@@ -286,6 +286,15 @@ test('tuples', () => {
             main{swap: pair{ref}}
             
             pair
+
+        on {focus} int:
+            let pair := (10, 20)
+            let ptr := pair{ref}
+
+            ptr{0}{deref} := 30
+
+            pair{0}
+
     `)
     mod.$state.print()
     assert.deepEqual(mod.pair(), [1, 2])
@@ -295,4 +304,6 @@ test('tuples', () => {
     assert.deepEqual(mod.nested(), [20, 40, 1])
     assert.deepEqual(mod.ptr(), [10, 20])
     assert.deepEqual(mod["use swap"](), [20, 10])
+
+    assert.deepEqual(mod.focus(), 30)
 })
