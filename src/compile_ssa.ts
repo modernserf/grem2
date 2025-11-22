@@ -1,7 +1,7 @@
 import { parse, type Module as ASTModule, type Decl, type Expr, type Param, type Stmt } from "./parse.ts";
 import {
     blocktype, code, codesec, data, datasec, export_, exportdesc, exportsec, funcsec, functype,
-    global, globalsec, globaltype, i32, import_, importdesc, importsec, instr, limits,
+    global, globalidx, globalsec, globaltype, i32, import_, importdesc, importsec, instr, limits,
     mem, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec, valtype,
     waferStringToJS,
 } from "./wasm.ts"
@@ -78,7 +78,7 @@ const STACK_BASE = 1024;
 export class ModuleCompiler {
     modules = new Map<string, IModule>([
         ['native', { handlers: new Map() }],
-        ['memory', { handlers: new Map() }]
+        ['memory', { handlers: new Map() }],
     ]);
     handlers: Map<string, Handler> = new Map([
         ["assert:", {
@@ -96,8 +96,13 @@ export class ModuleCompiler {
     ];
     globals = {
         sp: {
-            index: 0, valtype: valtype.i32, init: [
+            index: 0, valtype: valtype.i32, init: () => [
                 refInstr.const, ...i32(STACK_BASE), instr.end,
+            ]
+        },
+        heap: {
+            index: 1, valtype: valtype.i32, init: () => [
+                refInstr.const, ...i32(this.STRING_BASE), instr.end,
             ]
         },
     }
@@ -134,6 +139,9 @@ export class ModuleCompiler {
             this.types.push({ tag: 'func', returnType, paramTypes })
             this.funcs.push({ typeidx });
             this.codes.push(ref.code);
+            if ('selector' in ref) {
+                this.modules.get('memory')!.handlers.set(ref.selector, { tag: 'func', ...ref })
+            }
         }
     }
     compile(m: ASTModule, imports: Import[]): Bytes {
@@ -162,7 +170,7 @@ export class ModuleCompiler {
             memsec([mem(memtype(limits.min(1)))]),
             globalsec(
                 Object.values(this.globals).map(g =>
-                    global(globaltype(g.valtype, mut.var), g.init)
+                    global(globaltype(g.valtype, mut.var), g.init())
                 )
             ),
             exportsec(
@@ -309,6 +317,29 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                     const value = expr(node.args[0]);
                     return graph.value({ tag: 'store', type: TYPES.void, ptr, value })
                 }
+                if (node.selector === 'new') {
+                    const target = expr(node.target);
+                    const type = graph.typeof(target)
+                    const size = graph.const(type.sizeof(), TYPES.int)
+                    const ptr = graph.value({
+                        tag: 'call', type: new RefType(type), selector: 'malloc:',
+                        args: [size], funcidx: memoryUtils.malloc.funcidx
+                    })
+                    graph.currentBlock().push(ptr);
+                    const store = graph.value({ tag: 'store', type: TYPES.void, ptr, value: target })
+                    graph.currentBlock().push(store);
+                    return ptr
+                }
+                if (node.selector === 'as:') {
+                    const e = expr(node.target);
+                    const et = graph.typeof(e);
+                    const t = module.typeExpr(node.args[0])
+
+                    if (et.sizeof() !== t.sizeof()) todo('size mismatch')
+                    // a no-op function that just changes the type
+                    return graph.value({ tag: 'op', args: [e], type: t, instr: [] })
+                }
+
                 const tgt = callTarget(node.target)
                 const args = node.args.map(expr);
 
@@ -338,7 +369,21 @@ function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], b
                         handler = tgt.type.getHandler(node.selector) ?? unknown('handler', node.selector)
                         break
                 }
-                return graph.call(handler, args)
+                for (const [i, paramType] of handler.paramTypes.entries()) {
+                    paramType.check(graph.typeof(args[i]))
+                }
+                switch (handler.tag) {
+                    case 'primitive':
+                        return graph.value({
+                            tag: 'op', selector: handler.selector, instr: handler.bytes,
+                            args, type: handler.returnType
+                        })
+                    case 'func':
+                        return graph.value({
+                            tag: 'call', selector: handler.selector, funcidx: handler.funcidx,
+                            args, type: handler.returnType
+                        })
+                }
             }
             case 'do': {
                 const res = block(node.block)

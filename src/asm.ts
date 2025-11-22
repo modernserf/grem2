@@ -9,7 +9,7 @@ type Bytes = number[];
 type LogBytes = Array<number | string>;
 
 // load /store utility fns for getting things on/off stack, one word at a time 
-const ptrType = new RefType(TYPES.int);
+const ptrType = new RefType(TYPES.void);
 export const memoryUtils = {
     load_i32: {
         funcidx: -1,
@@ -47,6 +47,18 @@ export const memoryUtils = {
             instr.local.get, 1, instr.i32.const, 8, instr.i32.sub, instr.local.tee, 1,
             instr.local.get, 0, instr.f64.store, ...memarg(0, 0),
             instr.local.get, 1, instr.end,
+        ])
+    },
+    malloc: {
+        selector: 'malloc:',
+        funcidx: -1,
+        paramTypes: [TYPES.int],
+        returnType: ptrType,
+        code: func([], [
+            instr.global.get, 1,
+            instr.global.get, 1, instr.local.get, 0, instr.i32.add,
+            instr.global.set, 1,
+            instr.end,
         ])
     }
 }
@@ -136,7 +148,7 @@ export class Asm {
                     return [`%${idx}`, ...this.get(idx)];
                 case "const":
                     return [
-                        `${node.value} : ${node.type.name()}`,
+                        `${node.value}`,
                         node.type.instr().const, ...node.type.bytes(node.value)
                     ]
                 case "alloca":
@@ -144,15 +156,16 @@ export class Asm {
                         `alloca ${node.valueType.name()}`,
                         ...this.sp(), refInstr.const, ...this.offset(idx), refInstr.add,
                     ]
+                case 'op':
+                    return [
+                        `${node.selector} (`, ...node.args.flat(), `)`,
+                        ...node.instr,
+                    ]
                 case "call":
                     return [
-                        `call ${node.handler.selector} (`, ...node.args.flat(), `)`,
-                        ...({
-                            primitive: () => (node.handler as any).bytes,
-                            func: () => [instr.call, ...funcidx((node.handler as any).funcidx)],
-                            field: () => unreachable()
-                        }[node.handler.tag]())
-                    ];
+                        `call ${node.selector} (`, ...node.args.flat(), `)`,
+                        instr.call, ...funcidx(node.funcidx)
+                    ]
                 case "load":
                     return [`load`, ...node.ptr, ...this.load(idx)]
                 case "store":
@@ -184,7 +197,7 @@ export class Asm {
             const wasm = this.wasmNode(id)
             if (node.type.sizeof() > 0) {
                 if (this.visit(id)) {
-                    out.push([`%${id} =`, ...wasm, `;`, ...this.set(id)])
+                    out.push([`%${id} : ${node.type.name()} =`, ...wasm, `;`, ...this.set(id)])
                 }
             } else {
                 out.push([...wasm, ';'])

@@ -296,7 +296,6 @@ test('tuples', () => {
             pair{0}
 
     `)
-    mod.$state.print()
     assert.deepEqual(mod.pair(), [1, 2])
     assert.deepEqual(mod.field(), 2)
     assert.deepEqual(mod["left:"](4, 5), 4)
@@ -306,4 +305,29 @@ test('tuples', () => {
     assert.deepEqual(mod["use swap"](), [20, 10])
 
     assert.deepEqual(mod.focus(), 30)
+})
+
+test('heap', () => {
+    const mod = compile(`
+        module main:
+        
+        on {heap} int:
+            let a := (123, 456){new}
+            a{1}{deref}
+
+        on {array: arr int{ref} at: idx int} int{ref}:  
+            arr {as: int}
+                {+: idx * 4}
+                {as: int{ref}}
+
+        on {array} int:
+            let arr := (123, 456, 789){new}{as: int{ref}}
+            let b := main{array: arr at: 2}
+            b{deref}
+        
+        end
+    `)
+    mod.$state.print();
+    assert.deepEqual(mod.heap(), 456)
+    assert.deepEqual(mod.array(), 789)
 })

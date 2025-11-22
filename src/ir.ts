@@ -5,12 +5,14 @@ import { valtype, } from "./wasm.ts"
 
 type Id = number
 type BlockId = number
+type Bytes = number[]
 type IRValueOf<T> = { type: Type } & (
     | { tag: 'const', value: number }
     | { tag: 'param' }
     | { tag: 'tuple', items: T[] }
     | { tag: 'extract', target: T, field: number }
-    | { tag: 'call', handler: Handler, args: T[] }
+    | { tag: 'call', selector?: string, args: T[], funcidx: number }
+    | { tag: 'op', selector?: string, args: T[], instr: Bytes }
     | { tag: 'alloca', valueType: Type }
     | { tag: 'load', ptr: T }
     | { tag: 'store', ptr: T, value: T }
@@ -62,12 +64,6 @@ export class IRGraph {
     }
     extract(target: Id, field: number, type: Type) {
         return this.value({ tag: 'extract', target, field, type })
-    }
-    call(handler: Handler, args: Id[]) {
-        for (const [i, paramType] of handler.paramTypes.entries()) {
-            paramType.check(this.typeof(args[i]))
-        }
-        return this.value({ tag: 'call', handler, args, type: handler.returnType })
     }
     if(cond: Id, then: BlockId, else_: BlockId, type: Type) {
         return this.value({ tag: 'if', cond, then, else: else_, type })
@@ -131,6 +127,7 @@ export class IRGraph {
             case "extract":
                 return fn(node, { ...node, target: this.mapIR(node.target, fn) }, idx)
             case "call":
+            case "op":
                 return fn(node, { ...node, args: node.args.map(idx => this.mapIR(idx, fn)) }, idx)
             case "load":
                 return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn) }, idx)

@@ -264,7 +264,7 @@ export class Parser {
         while (true) {
             const op = this.binaryOp()
             if (!op) break
-            const right = this.callExpr() ?? this.expected("call expr")!;
+            const right = this.callExpr() ?? this.expected("expr")!;
             left = { tag: 'call', target: left, selector: `${op}:`, args: [right] }
         }
         return left
