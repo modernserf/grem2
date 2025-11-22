@@ -1,7 +1,12 @@
-import { todo, unreachable } from "./error.ts"
-import { refInstr, RefType, TupleType, TYPES, } from "./type.ts"
-import { func, funcidx, globalidx, i32, instr, localidx, memarg, locals as locals_, valtype, } from "./wasm.ts"
-import { IRGraph } from "./ir.ts";
+import { todo } from "./error.ts"
+import { refInstr, RefType, TupleType, TYPES, type Type } from "./type.ts"
+import {
+    func, funcidx, globalidx, i32, instr, localidx, memarg, locals, valtype,
+    code, codesec, data, datasec, export_, exportdesc, exportsec, funcsec, functype,
+    global, globalsec, globaltype, import_, importdesc, importsec, limits,
+    mem, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec,
+} from "./wasm.ts"
+import type { IRGraph } from "./ir.ts";
 
 type Id = number;
 type BlockId = number;
@@ -59,6 +64,119 @@ export const memoryUtils = {
             instr.global.get, 1, instr.local.get, 0, instr.i32.add,
             instr.global.set, 1,
             instr.end,
+        ])
+    }
+}
+
+const STACK_BASE = 1024;
+
+type ModuleType =
+    | { tag: 'func', paramTypes: Type[], returnType: Type }
+type ModuleExport = { name: string } & (
+    | { tag: 'func', funcidx: number }
+    | { tag: 'global', globalidx: number }
+    | { tag: 'memory', memidx: number }
+)
+type Import = { module: string, selector: string, paramTypes: Type[], returnType: Type, fn: any }
+export class ModuleAsm {
+    types: ModuleType[] = [];
+    funcs: { typeidx: number }[] = [];
+    imports: { module: string, selector: string, typeidx: number }[] = [];
+    exports: ModuleExport[] = [
+        { tag: 'global', name: '$sp', globalidx: 0 },
+        { tag: 'memory', name: '$memory', memidx: 0 },
+    ];
+    globals = {
+        sp: {
+            index: 0, valtype: valtype.i32, init: () => [
+                refInstr.const, ...i32(STACK_BASE), instr.end,
+            ]
+        },
+        heap: {
+            index: 1, valtype: valtype.i32, init: () => [
+                refInstr.const, ...i32(this.STRING_BASE), instr.end,
+            ]
+        },
+    }
+    codes: Bytes[] = [];
+    stringData: number[] = []
+    STRING_BASE = 0
+    internString(s: string): number {
+        const ptr = this.stringData.length + this.STRING_BASE;
+        this.stringData.push(...stringLiteralBytes(s))
+        return ptr
+    }
+    loadImport(i: Import) {
+        const typeidx = this.types.length;
+        const funcidx = this.funcs.length + this.imports.length;
+        this.types.push({ tag: 'func', returnType: i.returnType, paramTypes: i.paramTypes })
+        this.imports.push({ module: i.module, selector: i.selector, typeidx })
+        return { typeidx, funcidx }
+    }
+    loadUtil(ref: { paramTypes: Type[], returnType: Type, code: Bytes }) {
+        const { returnType, paramTypes } = ref;
+        const typeidx = this.types.length;
+        const funcidx = this.funcs.length + this.imports.length;
+        this.types.push({ tag: 'func', returnType, paramTypes })
+        this.funcs.push({ typeidx });
+        this.codes.push(ref.code);
+        return { typeidx, funcidx }
+    }
+    defineHandler(selector: string, paramTypes: Type[], returnType: Type) {
+        const typeidx = this.types.length;
+        this.types.push({ tag: 'func', paramTypes, returnType })
+
+        const funcidx = this.imports.length + this.funcs.length;
+        this.funcs.push({ typeidx })
+
+        this.exports.push({ tag: 'func', funcidx, name: selector })
+        return { typeidx, funcidx }
+    }
+    compileHandler(graph: IRGraph) {
+        const { bytes, logBytes } = Asm.assemble(graph, this.globals.sp.index)
+        this.codes.push(bytes);
+        return logBytes
+    }
+    compile(): Bytes {
+        return module([
+            typesec(
+                this.types.map(t => {
+                    return functype(
+                        t.paramTypes.flatMap(tt => tt.valtype()),
+                        t.returnType.sizeof() ? t.returnType.valtype() : []
+                    )
+                }),
+            ),
+            importsec(
+                this.imports.map(i => import_(i.module, i.selector, importdesc.func(i.typeidx)))
+            ),
+            funcsec(
+                this.funcs.map(f => typeidx(f.typeidx)),
+            ),
+            memsec([mem(memtype(limits.min(1)))]),
+            globalsec(
+                Object.values(this.globals).map(g =>
+                    global(globaltype(g.valtype, mut.var), g.init())
+                )
+            ),
+            exportsec(
+                this.exports.map(e => {
+                    switch (e.tag) {
+                        case 'func':
+                            return export_(e.name, exportdesc.func(e.funcidx))
+                        case 'global':
+                            return export_(e.name, exportdesc.global(e.globalidx))
+                        case 'memory':
+                            return export_(e.name, exportdesc.mem(e.memidx))
+                    }
+                })
+            ),
+            codesec(
+                this.codes.map(bytes => code(bytes))
+            ),
+            datasec([
+                data(memidx(0), [instr.i32.const, this.STRING_BASE, instr.end], this.stringData)
+            ])
         ])
     }
 }
@@ -222,7 +340,7 @@ export class Asm {
         const bytes = func(
             [...localCounts]
                 .filter(([_, count]) => count > 0)
-                .map(([valtype, count]) => locals_(count, valtype)),
+                .map(([valtype, count]) => locals(count, valtype)),
             logBytes.filter(b => typeof b === 'number')
         )
         return { bytes, logBytes }
