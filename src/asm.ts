@@ -133,7 +133,10 @@ export class ModuleAsm {
         return { typeidx, funcidx }
     }
     compileHandler(graph: IRGraph) {
-        const { bytes, logBytes } = Asm.assemble(graph, this.globals.sp.index)
+        const { locals, localCounts } = graph.allocateLocals();
+        const { offsets, stackOffset } = graph.allocateStackMemory();
+        const ctx = new Asm(this, graph, locals, offsets)
+        const { bytes, logBytes } = ctx.wasmFunc(localCounts, stackOffset)
         this.codes.push(bytes);
         return logBytes
     }
@@ -181,26 +184,23 @@ export class ModuleAsm {
     }
 }
 
-export class Asm {
+class Asm {
     visited = new Set<Id>();
-    _sp: number;
     _locals: Map<Id, number[]>;
     _offsets: Map<Id, number>;
     _graph: IRGraph;
-    static assemble(graph: IRGraph, sp: number) {
-        const { locals, localCounts } = graph.allocateLocals();
-        const { offsets, stackOffset } = graph.allocateStackMemory();
-        const ctx = new Asm(graph, sp, locals, offsets)
-        return ctx.wasmFunc(localCounts, stackOffset)
-    }
-    constructor(graph: IRGraph, sp: number, locals: Map<Id, number[]>, offsets: Map<Id, number>) {
+    _module: ModuleAsm;
+    constructor(module: ModuleAsm, graph: IRGraph, locals: Map<Id, number[]>, offsets: Map<Id, number>) {
+        this._module = module;
         this._graph = graph;
-        this._sp = sp;
         this._locals = locals;
         this._offsets = offsets;
     }
     sp(): LogBytes {
-        return [instr.global.get, ...globalidx(this._sp)]
+        return [instr.global.get, ...globalidx(this._module.globals.sp.index)]
+    }
+    spSet(): LogBytes {
+        return [instr.global.set, ...globalidx(this._module.globals.sp.index)]
     }
     drop(index: Id): LogBytes {
         return this._locals.get(index)!.map(_ => instr.drop)
@@ -269,6 +269,11 @@ export class Asm {
                         `${node.value}`,
                         node.type.instr().const, ...node.type.bytes(node.value)
                     ]
+                case "string":
+                    return [
+                        `"${node.value}"`,
+                        instr.i32.const, ...i32(this._module.internString(node.value)),
+                    ]
                 case "alloca":
                     return [
                         `alloca ${node.valueType.name()}`,
@@ -328,12 +333,12 @@ export class Asm {
         const logBytes = [
             ...(stackOffset ? [
                 ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.sub,
-                instr.global.set, ...globalidx(this._sp),
+                ...this.spSet()
             ] : []),
             ...this.wasmBlock(0),
             ...(stackOffset ? [
                 ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.add,
-                instr.global.set, ...globalidx(this._sp),
+                ...this.spSet(),
             ] : []),
             instr.end,
         ]

@@ -1,6 +1,6 @@
 import { err } from "./error.ts"
 import { RefType, TupleType, TYPES } from "./type.ts"
-import type { Type, Handler } from "./type.ts"
+import type { Type } from "./type.ts"
 import { valtype, } from "./wasm.ts"
 
 type Id = number
@@ -8,6 +8,7 @@ type BlockId = number
 type Bytes = number[]
 type IRValueOf<T> = { type: Type } & (
     | { tag: 'const', value: number }
+    | { tag: 'string', value: string }
     | { tag: 'param' }
     | { tag: 'tuple', items: T[] }
     | { tag: 'extract', target: T, field: number }
@@ -103,7 +104,6 @@ export class IRGraph {
     endScope(returnValue?: Id): ScopeFrame & { type: Type } {
         let type: Type = TYPES.void;
         if (returnValue !== undefined) {
-            this.currentBlock().push(returnValue)
             type = this.values[returnValue].type
         }
         return { ...(this.stack.pop() ?? err('stack underflow')), type }
@@ -118,6 +118,7 @@ export class IRGraph {
         const node = this.values[idx]
         switch (node.tag) {
             case "const":
+            case "string":
             case "alloca":
             case "param":
             case "do":

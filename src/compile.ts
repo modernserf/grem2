@@ -9,7 +9,6 @@ interface ModuleCompiler {
     modules: Map<string, { handlers: Map<string, Handler> }>;
     handlers: Map<string, Handler>;
     defineHandler(selector: string, paramTypes: Type[], returnType: Type): void;
-    internString(str: string): number; // TODO: should this be deferred until ASM?
 }
 
 export function compileModule(m: ModuleCompiler, module: Module): [string, IRGraph][] {
@@ -102,7 +101,7 @@ export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Par
             case 'float':
                 return graph.const(node.value, TYPES.float)
             case 'string':
-                return graph.const(module.internString(node.value), TYPES.string)
+                return graph.value({ tag: 'string', type: TYPES.string, value: node.value })
             case 'boolean':
                 return graph.const(node.value ? 1 : 0, TYPES.bool)
             case 'identifier':
@@ -145,7 +144,7 @@ export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Par
 
                     if (et.sizeof() !== t.sizeof()) todo('size mismatch')
                     // a no-op function that just changes the type
-                    return graph.value({ tag: 'op', args: [e], type: t, instr: [] })
+                    return graph.value({ tag: 'op', args: [e], type: t, instr: [], selector: `as ${t.name()}` })
                 }
 
                 const tgt = callTarget(node.target)

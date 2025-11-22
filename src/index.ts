@@ -8,9 +8,33 @@ import { memoryUtils, ModuleAsm } from "./asm.ts";
 import { compileModule } from "./compile.ts";
 
 export function compile(src: string | ASTModule): Record<string, any> {
-    const ast = typeof src === "string" ? parse(src) : src
     const $state = {} as any
-    const imports = [
+    try {
+        const ast = typeof src === "string" ? parse(src) : src
+        const imports = getImports($state)
+        const allLogBytes: Array<number | string>[] = []
+        $state.print = () => {
+            for (const b of allLogBytes) {
+                console.log(b.filter(t => typeof t === 'string').join(' ').replace(/;/g, ';\n'))
+            }
+        }
+        const { bytes, logBytes } = build(ast, imports);
+        allLogBytes.push(logBytes)
+        const instance = new WebAssembly.Instance(
+            new WebAssembly.Module(Uint8Array.from(bytes)),
+            importTree(imports)
+        )
+        $state.instance = instance;
+
+        return { $state, ...instance.exports }
+    } catch (e) {
+        $state.print()
+        throw e
+    }
+}
+
+function getImports($state: any) {
+    return [
         {
             module: 'native', selector: 'panic', paramTypes: [], returnType: TYPES.void,
             fn: () => { throw new Error('panic') },
@@ -24,28 +48,9 @@ export function compile(src: string | ASTModule): Record<string, any> {
             fn: (ptr: number) => console.log(waferStringToJS($state.instance.exports.$memory, ptr))
         }
     ]
-    try {
-        const mc = new ModuleCompiler()
-        $state.print = () => {
-            for (const b of mc.logBytes) {
-                console.log(b.filter(t => typeof t === 'string').join(' ').replace(/;/g, ';\n'))
-            }
-        }
-        const mod = mc.compile(ast, imports);
-        const instance = new WebAssembly.Instance(
-            new WebAssembly.Module(Uint8Array.from(mod)),
-            importTree(imports)
-        )
-        $state.instance = instance;
-
-        return { $state, ...instance.exports }
-    } catch (e) {
-        $state.print()
-        throw e
-    }
 }
 
-export function importTree(imports: Import[]): Record<string, Record<string, any>> {
+function importTree(imports: Import[]): Record<string, Record<string, any>> {
     const tree: Record<string, Record<string, any>> = {}
     for (const i of imports) {
         tree[i.module] ??= {}
@@ -60,7 +65,7 @@ type IModule = {
 
 type Import = { module: string, selector: string, paramTypes: Type[], returnType: Type, fn: any }
 
-export class ModuleCompiler {
+class Module {
     state = new ModuleAsm();
     modules = new Map<string, IModule>([
         ['native', { handlers: new Map() }],
@@ -73,36 +78,36 @@ export class ModuleCompiler {
             sync: true,
         }]
     ]);
-    logBytes: Array<number | string>[] = [];
     defineHandler(selector: string, paramTypes: Type[], returnType: Type) {
         const { funcidx } = this.state.defineHandler(selector, paramTypes, returnType)
         this.handlers.set(selector, { tag: 'func', selector, paramTypes, returnType, funcidx })
     }
-    internString(str: string) {
-        return this.state.internString(str)
+}
+
+function build(ast: ASTModule, imports: Import[]): { bytes: Bytes, logBytes: Array<number | string> } {
+    const module = new Module();
+
+    const name = ast.name.tag === 'identifier' ? ast.name.value : expected('identifier', ast.name.tag);
+    module.modules.set(name, module);
+    for (const i of imports) {
+        const { funcidx } = module.state.loadImport(i)
+        const m = module.modules.get(i.module) ?? unknown('module', i.module)
+        m.handlers.set(i.selector, {
+            tag: 'func', selector: i.selector, funcidx,
+            paramTypes: i.paramTypes, returnType: i.returnType,
+        })
     }
-    compile(m: ASTModule, imports: Import[]): Bytes {
-        const name = m.name.tag === 'identifier' ? m.name.value : expected('identifier', m.name.tag);
-        this.modules.set(name, this);
-        for (const i of imports) {
-            const { funcidx } = this.state.loadImport(i)
-            const m = this.modules.get(i.module) ?? unknown('module', i.module)
-            m.handlers.set(i.selector, {
-                tag: 'func', selector: i.selector, funcidx,
-                paramTypes: i.paramTypes, returnType: i.returnType,
-            })
+    for (const ref of Object.values(memoryUtils)) {
+        const { funcidx } = module.state.loadUtil(ref)
+        ref.funcidx = funcidx;
+        if ('selector' in ref) {
+            module.modules.get('memory')!.handlers.set(ref.selector, { tag: 'func', ...ref })
         }
-        for (const ref of Object.values(memoryUtils)) {
-            const { funcidx } = this.state.loadUtil(ref)
-            ref.funcidx = funcidx;
-            if ('selector' in ref) {
-                this.modules.get('memory')!.handlers.set(ref.selector, { tag: 'func', ...ref })
-            }
-        }
-        for (const [selector, graph] of compileModule(this, m)) {
-            const logBytes = this.state.compileHandler(graph)
-            this.logBytes.push(['func', selector, '{\n', ...logBytes, '\n}']);
-        };
-        return this.state.compile()
     }
-};
+    const logBytes: Array<number | string>[] = [];
+    for (const [selector, graph] of compileModule(module, ast)) {
+        const ls = module.state.compileHandler(graph)
+        logBytes.push(['func', selector, '{\n', ...ls, '\n}']);
+    };
+    return { bytes: module.state.compile(), logBytes: logBytes.flat() }
+}

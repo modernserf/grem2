@@ -230,6 +230,7 @@ test('imports', () => {
             3
     `)
     assert.throws(() => { mod.panics() })
+    mod.logs();
 })
 
 test("floats", () => {
