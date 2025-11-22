@@ -8,7 +8,7 @@ function expectedType(e: Type, r: Type): never {
 
 export type Handler = { paramTypes: Type[], returnType: Type, selector?: string, pure?: boolean } & (
     | { tag: 'primitive', bytes: Bytes }
-    | { tag: 'func', funcidx: number }
+    | { tag: 'func', module: string, selector: string }
 )
 
 export interface Type {

@@ -120,18 +120,17 @@ test('bools', () => {
         module main:    
 
         on {ok}:
-            main{assert: 1 == 1}
-            main{assert: true}
-            main{assert: false{!}}
-            main{assert: 1 < 2}
-            main{assert: (1 > 2) || (1 < 2)}
-            main{assert: (true && false) == false}
+            test{assert: 1 == 1}
+            test{assert: true}
+            test{assert: false{!}}
+            test{assert: 1 < 2}
+            test{assert: (1 > 2) || (1 < 2)}
+            test{assert: (true && false) == false}
 
         on {throws}:
-            main{assert: 1 == 0}
-            main{assert: 1 == 1}
+            test{assert: 1 == 0}
+            test{assert: 1 == 1}
     `)
-
     assert.doesNotThrow(() => { mod.ok() })
     assert.throws(() => { mod.throws() })
 })
@@ -331,7 +330,6 @@ test('heap', () => {
         
         end
     `)
-    mod.$state.print();
     assert.deepEqual(mod.heap(), 456)
     assert.deepEqual(mod.array(), 789)
 })

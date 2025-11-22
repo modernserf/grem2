@@ -1,7 +1,7 @@
 import { todo } from "./error.ts"
-import { refInstr, RefType, TupleType, TYPES, type Type } from "./type.ts"
+import { refInstr, RefType, TupleType, type Type } from "./type.ts"
 import {
-    func, funcidx, globalidx, i32, instr, localidx, memarg, locals, valtype,
+    func, funcidx, globalidx, i32, instr, localidx, locals, valtype,
     code, codesec, data, datasec, export_, exportdesc, exportsec, funcsec, functype,
     global, globalsec, globaltype, import_, importdesc, importsec, limits,
     mem, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec,
@@ -13,61 +13,6 @@ type BlockId = number;
 type Bytes = number[];
 type LogBytes = Array<number | string>;
 
-// load /store utility fns for getting things on/off stack, one word at a time 
-const ptrType = new RefType(TYPES.void);
-export const memoryUtils = {
-    load_i32: {
-        funcidx: -1,
-        paramTypes: [ptrType],
-        returnType: new TupleType([TYPES.int, ptrType]),
-        code: func([], [
-            instr.local.get, 0, instr.i32.load, ...memarg(0, 0),
-            instr.local.get, 0, instr.i32.const, 4, instr.i32.add, instr.end,
-        ])
-    },
-    load_f64: {
-        funcidx: -1,
-        paramTypes: [ptrType],
-        returnType: new TupleType([TYPES.float, ptrType]),
-        code: func([], [
-            instr.local.get, 0, instr.f64.load, ...memarg(0, 0),
-            instr.local.get, 0, instr.i32.const, 8, instr.i32.add, instr.end,
-        ])
-    },
-    store_i32_end: {
-        funcidx: -1,
-        paramTypes: [TYPES.int, ptrType],
-        returnType: ptrType,
-        code: func([], [
-            instr.local.get, 1, instr.i32.const, 4, instr.i32.sub, instr.local.tee, 1,
-            instr.local.get, 0, instr.i32.store, ...memarg(0, 0),
-            instr.local.get, 1, instr.end,
-        ])
-    },
-    store_f64_end: {
-        funcidx: -1,
-        paramTypes: [TYPES.float, ptrType],
-        returnType: ptrType,
-        code: func([], [
-            instr.local.get, 1, instr.i32.const, 8, instr.i32.sub, instr.local.tee, 1,
-            instr.local.get, 0, instr.f64.store, ...memarg(0, 0),
-            instr.local.get, 1, instr.end,
-        ])
-    },
-    malloc: {
-        selector: 'malloc:',
-        funcidx: -1,
-        paramTypes: [TYPES.int],
-        returnType: ptrType,
-        code: func([], [
-            instr.global.get, 1,
-            instr.global.get, 1, instr.local.get, 0, instr.i32.add,
-            instr.global.set, 1,
-            instr.end,
-        ])
-    }
-}
-
 const STACK_BASE = 1024;
 
 type ModuleType =
@@ -78,6 +23,13 @@ type ModuleExport = { name: string } & (
     | { tag: 'memory', memidx: number }
 )
 type Import = { module: string, selector: string, paramTypes: Type[], returnType: Type, fn: any }
+
+export type BuiltInFunc = {
+    module: string, selector: string,
+    paramTypes: Type[], returnType: Type,
+    code: (asm: ModuleAsm) => Bytes
+};
+
 export class ModuleAsm {
     types: ModuleType[] = [];
     funcs: { typeidx: number }[] = [];
@@ -101,6 +53,12 @@ export class ModuleAsm {
     codes: Bytes[] = [];
     stringData: number[] = []
     STRING_BASE = 0
+    funcidxs: Map<string, Map<string, number>> = new Map();
+    addFunc(module: string, selector: string, funcidx: number) {
+        const m = this.funcidxs.get(module) ?? new Map()
+        m.set(selector, funcidx)
+        this.funcidxs.set(module, m)
+    }
     internString(s: string): number {
         const ptr = this.stringData.length + this.STRING_BASE;
         this.stringData.push(...stringLiteralBytes(s))
@@ -111,18 +69,18 @@ export class ModuleAsm {
         const funcidx = this.funcs.length + this.imports.length;
         this.types.push({ tag: 'func', returnType: i.returnType, paramTypes: i.paramTypes })
         this.imports.push({ module: i.module, selector: i.selector, typeidx })
-        return { typeidx, funcidx }
+        this.addFunc(i.module, i.selector, funcidx)
     }
-    loadUtil(ref: { paramTypes: Type[], returnType: Type, code: Bytes }) {
+    loadUtil(ref: BuiltInFunc) {
         const { returnType, paramTypes } = ref;
         const typeidx = this.types.length;
         const funcidx = this.funcs.length + this.imports.length;
         this.types.push({ tag: 'func', returnType, paramTypes })
         this.funcs.push({ typeidx });
-        this.codes.push(ref.code);
-        return { typeidx, funcidx }
+        this.codes.push(ref.code(this));
+        this.addFunc(ref.module, ref.selector, funcidx)
     }
-    defineHandler(selector: string, paramTypes: Type[], returnType: Type) {
+    defineHandler(module: string, selector: string, paramTypes: Type[], returnType: Type) {
         const typeidx = this.types.length;
         this.types.push({ tag: 'func', paramTypes, returnType })
 
@@ -130,7 +88,7 @@ export class ModuleAsm {
         this.funcs.push({ typeidx })
 
         this.exports.push({ tag: 'func', funcidx, name: selector })
-        return { typeidx, funcidx }
+        this.addFunc(module, selector, funcidx)
     }
     compileHandler(graph: IRGraph) {
         const { locals, localCounts } = graph.allocateLocals();
@@ -139,6 +97,9 @@ export class ModuleAsm {
         const { bytes, logBytes } = ctx.wasmFunc(localCounts, stackOffset)
         this.codes.push(bytes);
         return logBytes
+    }
+    funcidx(module: string, selector: string): Bytes {
+        return funcidx(this.funcidxs.get(module)!.get(selector)!)
     }
     compile(): Bytes {
         return module([
@@ -221,20 +182,20 @@ class Asm {
     }
     load(index: Id) {
         const fns = new Map([
-            [valtype.i32, memoryUtils.load_i32.funcidx],
-            [valtype.f64, memoryUtils.load_f64.funcidx],
+            [valtype.i32, this._module.funcidx('memory', 'load i32:')],
+            [valtype.f64, this._module.funcidx('memory', 'load f64:')],
         ])
         const out = []
         for (const word of this._graph.typeof(index).words()) {
-            out.push(instr.call, ...funcidx(fns.get(word.valtype()[0])!))
+            out.push(instr.call, ...fns.get(word.valtype()[0])!)
         }
         out.push(instr.drop)
         return out;
     }
     store(valueIndex: Id) {
         const fns = new Map([
-            [valtype.i32, memoryUtils.store_i32_end.funcidx],
-            [valtype.f64, memoryUtils.store_f64_end.funcidx],
+            [valtype.i32, this._module.funcidx('memory', 'store i32:before:')],
+            [valtype.f64, this._module.funcidx('memory', 'store f64:before:')],
         ])
         const t = this._graph.typeof(valueIndex);
         const out = [
@@ -242,7 +203,7 @@ class Asm {
             instr.i32.const, ...i32(t.sizeof()), instr.i32.add,
         ]
         for (const word of t.words()) {
-            out.push(instr.call, ...funcidx(fns.get(word.valtype()[0])!))
+            out.push(instr.call, ...(fns.get(word.valtype()[0])!))
         }
         out.push(instr.drop)
         return out;
@@ -287,7 +248,7 @@ class Asm {
                 case "call":
                     return [
                         `call ${node.selector} (`, ...node.args.flat(), `)`,
-                        instr.call, ...funcidx(node.funcidx)
+                        instr.call, ...this._module.funcidx(node.module, node.selector)
                     ]
                 case "load":
                     return [`load`, ...node.ptr, ...this.load(idx)]

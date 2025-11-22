@@ -3,36 +3,49 @@ import { todo, unknown } from "./error.ts";
 import { RefType, TupleType, TYPES } from "./type.ts";
 import type { Type, Handler } from "./type.ts";
 import { IRGraph } from './ir.ts'
-import { memoryUtils } from "./asm.ts";
 
-interface ModuleCompiler {
-    modules: Map<string, { handlers: Map<string, Handler> }>;
-    handlers: Map<string, Handler>;
-    defineHandler(selector: string, paramTypes: Type[], returnType: Type): void;
+type IModule = {
+    handlers: Map<string, Handler>
 }
 
-export function compileModule(m: ModuleCompiler, module: Module): [string, IRGraph][] {
-    for (const decl of module.body) {
-        switch (decl.tag) {
-            case 'on': {
-                const paramTypes = decl.params.map(param => typeExpr(m, param.type))
-                const returnType = decl.returnType ? typeExpr(m, decl.returnType) : TYPES.void;
-                m.defineHandler(decl.selector, paramTypes, returnType)
-                break
+export class ModuleCompiler {
+    name: string;
+    constructor(name: string) {
+        this.name = name;
+        this.modules.set(this.name, this);
+    }
+    modules = new Map<string, IModule>([
+        ['native', { handlers: new Map() }],
+        ['memory', { handlers: new Map() }],
+        ['test', { handlers: new Map() }],
+    ]);
+    handlers: Map<string, Handler> = new Map();
+    defineHandler(selector: string, paramTypes: Type[], returnType: Type) {
+        this.handlers.set(selector, { tag: 'func', selector, paramTypes, returnType, module: this.name })
+    }
+    compile(module: Module): [string, IRGraph][] {
+        for (const decl of module.body) {
+            switch (decl.tag) {
+                case 'on': {
+                    const paramTypes = decl.params.map(param => typeExpr(this, param.type))
+                    const returnType = decl.returnType ? typeExpr(this, decl.returnType) : TYPES.void;
+                    this.defineHandler(decl.selector, paramTypes, returnType)
+                    break
+                }
             }
         }
-    }
-    const out: [string, IRGraph][] = []
-    for (const decl of module.body) {
-        switch (decl.tag) {
-            case 'on': {
-                const handler = m.handlers.get(decl.selector)!
-                const graph = ir2Builder(m, handler, decl.params, decl.body);
-                out.push([decl.selector, graph])
+        const out: [string, IRGraph][] = []
+        for (const decl of module.body) {
+            switch (decl.tag) {
+                case 'on': {
+                    const handler = this.handlers.get(decl.selector)!
+                    const graph = ir2Builder(this, handler, decl.params, decl.body);
+                    out.push([decl.selector, graph])
+                }
             }
         }
+        return out;
     }
-    return out;
 }
 
 export function typeExpr(m: ModuleCompiler, expr: Expr): Type {
@@ -88,10 +101,11 @@ export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Par
     function callTarget(target: Expr) {
         if (target.tag === 'identifier') {
             const m = module.modules.get(target.value);
-            if (m) return { tag: 'module', module: m } as const
+            if (m) return { tag: 'module', moduleName: target.value, module: m } as const
         }
         const res = expr(target);
-        return { tag: 'expr', expr: res, type: graph.values[res].type } as const
+        const type = graph.values[res].type
+        return { tag: 'expr', expr: res, moduleName: type.name(), type } as const
     }
 
     function expr(node: Expr): number {
@@ -129,8 +143,8 @@ export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Par
                     const type = graph.typeof(target)
                     const size = graph.const(type.sizeof(), TYPES.int)
                     const ptr = graph.value({
-                        tag: 'call', type: new RefType(type), selector: 'malloc:',
-                        args: [size], funcidx: memoryUtils.malloc.funcidx
+                        tag: 'call', type: new RefType(type), module: "memory", selector: 'malloc:',
+                        args: [size],
                     })
                     graph.currentBlock().push(ptr);
                     const store = graph.value({ tag: 'store', type: TYPES.void, ptr, value: target })
@@ -187,7 +201,7 @@ export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Par
                         })
                     case 'func':
                         return graph.value({
-                            tag: 'call', selector: handler.selector, funcidx: handler.funcidx,
+                            tag: 'call', module: tgt.moduleName, selector: handler.selector!,
                             args, type: handler.returnType
                         })
                 }

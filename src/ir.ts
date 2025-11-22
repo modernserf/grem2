@@ -12,7 +12,7 @@ type IRValueOf<T> = { type: Type } & (
     | { tag: 'param' }
     | { tag: 'tuple', items: T[] }
     | { tag: 'extract', target: T, field: number }
-    | { tag: 'call', selector?: string, args: T[], funcidx: number }
+    | { tag: 'call', module: string, selector: string, args: T[] }
     | { tag: 'op', selector?: string, args: T[], instr: Bytes }
     | { tag: 'alloca', valueType: Type }
     | { tag: 'load', ptr: T }
