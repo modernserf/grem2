@@ -130,9 +130,9 @@ class HandlerCompiler {
                     const type = this.graph.typeof(target)
                     const size = this.graph.const(type.sizeof(), TYPES.int)
                     const ptr = this.graph.call("memory", "malloc:", [size], new RefType(type))
-                    this.graph.stmt(ptr);
+                    this.graph.let(ptr);
                     const store = this.graph.store(ptr, target)
-                    this.graph.stmt(store);
+                    this.graph.push(store);
                     return ptr
                 }
                 if (node.selector === 'as:') {
@@ -199,15 +199,15 @@ class HandlerCompiler {
                 const changeKeys = new Set([...t.changes.keys(), ...e.changes.keys()])
                 const i = this.graph.if(c, t.block, e.block, e.type)
                 if (changeKeys.size) {
-                    this.graph.stmt(i);
+                    this.graph.let(i);
                     for (const k of changeKeys) {
                         // TODO: memory vars
                         const left = t.changes.get(k)?.next! ?? this.graph.identifier(k)
                         const right = e.changes.get(k)?.next! ?? this.graph.identifier(k)
                         const phi = this.graph.phi(this.graph.typeof(left))
-                        this.graph.stmt(phi);
-                        this.graph.blocks[t.block].push(this.graph.phiResolve(phi, t.block, left))
-                        this.graph.blocks[e.block].push(this.graph.phiResolve(phi, e.block, right))
+                        this.graph.let(phi);
+                        this.graph.blocks[t.block].push({ tag: 'drop', value: this.graph.phiResolve(phi, t.block, left) })
+                        this.graph.blocks[e.block].push({ tag: 'drop', value: this.graph.phiResolve(phi, e.block, right) })
                         this.graph.update(k, phi);
                     }
                 }
@@ -232,32 +232,32 @@ class HandlerCompiler {
 
         if (nodes.length === 0) return this.graph.endScope();
 
-        let res = 0;
-        for (const node of nodes) {
-            res = this.stmt(node)
-            this.graph.stmt(res)
+        for (const node of nodes.slice(0, -1)) {
+            this.stmt(node, false)
         }
-        if (nodes.at(-1)?.tag === 'expr') {
-            return this.graph.endScope(res)
-        } else {
-            return this.graph.endScope()
-        }
+        const lastNode = nodes.at(-1)!
+        const res = this.stmt(lastNode, true)
+        return this.graph.endScope(lastNode.tag === 'expr' ? res : undefined)
     }
 
-    stmt(node: Stmt): number {
+    stmt(node: Stmt, isResult: boolean): number {
         switch (node.tag) {
             case 'expr':
-                return this.expr(node.expr)
+                if (isResult) {
+                    return this.graph.push(this.expr(node.expr))
+                } else {
+                    return this.graph.drop(this.expr(node.expr))
+                }
             case 'let':
-                return this.graph.define(this.binding(node.binding), this.expr(node.expr))
+                return this.graph.let(this.graph.define(this.binding(node.binding), this.expr(node.expr)))
             case "assign":
                 if (node.target.tag === 'call' && node.target.args.length === 0) {
-                    return this.expr({
+                    return this.graph.push(this.expr({
                         tag: 'call', selector: `${node.target.selector}:`,
                         target: node.target.target, args: [node.expr]
-                    })
+                    }))
                 } else {
-                    return this.graph.update(this.binding(node.target), this.expr(node.expr));
+                    return this.graph.let(this.graph.update(this.binding(node.target), this.expr(node.expr)));
                 }
             case 'while': {
                 todo()

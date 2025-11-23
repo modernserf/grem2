@@ -1,4 +1,4 @@
-import { err, expected, unknown } from "./error.ts"
+import { err, expected, todo, unknown } from "./error.ts"
 import { RefType, TupleType, TYPES } from "./type.ts"
 import type { Type } from "./type.ts"
 import { valtype, } from "./wasm.ts"
@@ -26,9 +26,10 @@ type IRValueOf<T> = { type: Type } & (
 )
 
 type MapIR<T, U> = (pre: IRValueOf<T>, post: IRValueOf<U>, index: Id) => U
-
+``
 type IRValue = IRValueOf<Id>
-type IRBlock = Id[];
+type IRStmt = { value: Id } & ({ tag: 'let' } | { tag: 'drop' } | { tag: 'push' })
+type IRBlock = IRStmt[];
 
 type Var = { tag: 'local', index: Id } | { tag: 'memory', pointer: Id }
 type VarChange = { prev: Id, next: Id }
@@ -110,8 +111,17 @@ export class IRGraphWriter extends IRGraph {
         node.type.check(this.typeof(value))
         return this.value({ tag: 'phiResolve', phi, block, value, type: TYPES.void })
     }
-    stmt(idx: number) {
-        this.currentBlock().push(idx)
+    let(idx: number) {
+        this.currentBlock().push({ tag: 'let', value: idx })
+        return idx;
+    }
+    drop(idx: number) {
+        this.currentBlock().push({ tag: 'drop', value: idx })
+        return idx;
+    }
+    push(idx: number) {
+        this.currentBlock().push({ tag: 'push', value: idx })
+        return idx
     }
     define(name: string, index: Id): Id {
         this.top().vars.set(name, { tag: 'local', index })
@@ -128,7 +138,7 @@ export class IRGraphWriter extends IRGraph {
                 break
             case 'memory':
                 this.typeof(prev.pointer).check(new RefType(this.typeof(next)))
-                this.stmt(
+                this.let(
                     this.value({ tag: 'store', ptr: prev.pointer, value: next, type: TYPES.void })
                 )
                 break
@@ -154,7 +164,8 @@ export class IRGraphWriter extends IRGraph {
 
         const ptr = this.alloca(this.typeof(val.index))
         const store = this.store(ptr, val.index)
-        this.currentBlock().push(ptr, store);
+        this.let(ptr);
+        this.push(store);
         this.top().vars.set(name, { tag: 'memory', pointer: ptr })
         return ptr
     }
@@ -172,11 +183,7 @@ export class IRGraphWriter extends IRGraph {
     }
     endScope(returnValue?: Id): ScopeFrame & { type: Type } {
         const type = returnValue === undefined ? TYPES.void : this.values[returnValue].type
-        if (returnValue === undefined) {
-            this.currentBlock().push(this.op('void', [], TYPES.void, []))
-        }
         return { ...(this.stack.pop() ?? err('stack underflow')), type }
-
     }
     private top(): ScopeFrame {
         return this.stack.at(-1) ?? err('stack underflow')
@@ -229,9 +236,8 @@ export class IRGraphReader extends IRGraph {
             rawLocals.set(id, (rawLocals.get(id) ?? []).concat([next]))
         }
 
-        const usesLocals = new Set([
-            // each statement in block allocates locals except last, which leaves result on stack
-            ...this.blocks.flatMap(block => block.slice(0, -1)),
+        const usesLocals = new Set<Id>([
+            ...this.blocks.flatMap(block => block.filter(n => n.tag === 'let').map(n => n.value)),
             // params have the first block of locals assigned to them,
             // fields always need a local allocated as swap space
             ...this.values.flatMap((node, idx) =>

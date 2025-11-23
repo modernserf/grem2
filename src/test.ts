@@ -195,7 +195,6 @@ test('cond', () => {
 
     `)
 
-    mod.$state.print();
     assert.deepEqual(mod.cond(), 10, 'cond')
     assert.deepEqual(mod["phi:"](1), 11, 'phi if')
     assert.deepEqual(mod["phi:"](10), 7, 'phi else')

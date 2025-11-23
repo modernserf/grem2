@@ -1,11 +1,10 @@
-import { todo, unreachable } from "./error.ts"
+import { todo } from "./error.ts"
 import { refInstr, RefType, TupleType, type Type } from "./type.ts"
 import {
     func, funcidx, globalidx, i32, instr, localidx, locals, valtype,
     code, codesec, data, datasec, export_, exportdesc, exportsec, funcsec, functype,
     global, globalsec, globaltype, import_, importdesc, importsec, limits,
     mem, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec,
-    blocktype,
 } from "./wasm.ts"
 import type { IRGraphReader } from "./ir.ts";
 
@@ -165,7 +164,7 @@ class Asm {
         return [instr.global.set, ...globalidx(this._module.globals.sp.index)]
     }
     drop(index: Id): LogBytes {
-        return this._locals.get(index)!.map(_ => instr.drop)
+        return this._graph.typeof(index).valtype().map(_ => instr.drop)
     }
     get(index: Id): LogBytes {
         return this._locals.get(index)!.flatMap(idx => [instr.local.get, ...localidx(idx)])
@@ -219,12 +218,13 @@ class Asm {
     }
     wasmNode(idx: Id): LogBytes {
         return this._graph.mapIR(idx, (before, node, idx): LogBytes => {
-            if (node.tag === 'phi' || this.visited.has(idx)) return [`%${idx}`, ...this.get(idx)];
+            if (this.visited.has(idx)) return [`%${idx}`, ...this.get(idx)];
 
             switch (node.tag) {
                 case "tuple":
                     return [`(`, ...node.items.flat(), `)`]
                 case "param":
+                case "phi":
                     return [`%${idx}`, ...this.get(idx)];
                 case "const":
                     return [
@@ -270,14 +270,13 @@ class Asm {
                 case "if":
                     return [
                         `if`, ...node.cond, instr.if, node.type.blocktype(), `{\n`,
-                        ...this.wasmBlock(node.then), `\n} else {\n`, instr.else,
-                        ...this.wasmBlock(node.else), `\n}`, instr.end,
+                        ...this.wasmBlock(node.then), `} else {\n`, instr.else,
+                        ...this.wasmBlock(node.else), `}`, instr.end,
                     ]
                 case "while":
                     todo()
                 case "phiResolve": {
                     const phi = (before as any).phi
-                    this.visit(phi)
                     return [`ϕ %${phi} =`, ...node.value, ...this.set(phi)]
                 }
             }
@@ -287,18 +286,26 @@ class Asm {
         const block = this._graph.blocks[idx]
         if (block.length === 0) return []
         const out = []
-        for (const id of block.slice(0, -1)) {
-            const nodeType = this._graph.typeof(id)
-            const wasm = this.wasmNode(id)
-            if (nodeType.sizeof() > 0) {
-                if (this.visit(id)) {
-                    out.push([`%${id} : ${nodeType.name()} =`, ...wasm, `;`, ...this.set(id)])
-                }
-            } else {
+        for (const { tag, value } of block) {
+            const nodeType = this._graph.typeof(value)
+            const wasm = this.wasmNode(value)
+            if (nodeType.sizeof() === 0) {
                 out.push([...wasm, ';'])
+            } else {
+                switch (tag) {
+                    case 'let':
+                        if (this.visit(value)) {
+                            out.push([`%${value} : ${nodeType.name()} =`, ...wasm, `;`, ...this.set(value)])
+                        }
+                        break
+                    case 'drop':
+                        out.push([...wasm, `;`, ...this.drop(value)])
+                        break
+                    case "push":
+                        out.push([...wasm, ';'])
+                }
             }
         }
-        out.push(this.wasmNode(block.at(-1)!))
         return out.flat()
     }
     wasmFunc(localCounts: Map<number, number>, stackOffset: number): { bytes: Bytes, logBytes: LogBytes } {
