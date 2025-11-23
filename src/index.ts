@@ -158,7 +158,7 @@ function build(ast: ASTModule, imports: Import[]): { bytes: Bytes, logBytes: Arr
     }
     for (const [selector, graph] of xs) {
         const ls = asm.compileHandler(graph.toReader())
-        logBytes.push(['func', selector, '{\n', ...ls, '\n}']);
+        logBytes.push(['func', selector, '{\n', ...ls, '\n}\n']);
     };
     return { bytes: asm.compile(), logBytes: logBytes.flat() }
 }

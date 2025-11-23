@@ -1,10 +1,11 @@
-import { todo } from "./error.ts"
+import { todo, unreachable } from "./error.ts"
 import { refInstr, RefType, TupleType, type Type } from "./type.ts"
 import {
     func, funcidx, globalidx, i32, instr, localidx, locals, valtype,
     code, codesec, data, datasec, export_, exportdesc, exportsec, funcsec, functype,
     global, globalsec, globaltype, import_, importdesc, importsec, limits,
     mem, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec,
+    blocktype,
 } from "./wasm.ts"
 import type { IRGraphReader } from "./ir.ts";
 
@@ -218,7 +219,7 @@ class Asm {
     }
     wasmNode(idx: Id): LogBytes {
         return this._graph.mapIR(idx, (before, node, idx): LogBytes => {
-            if (this.visited.has(idx)) return [`%${idx}`, ...this.get(idx)];
+            if (node.tag === 'phi' || this.visited.has(idx)) return [`%${idx}`, ...this.get(idx)];
 
             switch (node.tag) {
                 case "tuple":
@@ -267,8 +268,18 @@ class Asm {
                         ...this.extract((before as any).target, idx, node.field),
                     ]
                 case "if":
+                    return [
+                        `if`, ...node.cond, instr.if, node.type.blocktype(), `{\n`,
+                        ...this.wasmBlock(node.then), `\n} else {\n`, instr.else,
+                        ...this.wasmBlock(node.else), `\n}`, instr.end,
+                    ]
                 case "while":
                     todo()
+                case "phiResolve": {
+                    const phi = (before as any).phi
+                    this.visit(phi)
+                    return [`ϕ %${phi} =`, ...node.value, ...this.set(phi)]
+                }
             }
         })
     }

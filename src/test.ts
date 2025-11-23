@@ -170,10 +170,9 @@ test('blocks', () => {
     assert.deepEqual(mod.modify(), 3)
 })
 
-test.skip('cond', () => {
+test('cond', () => {
     const mod = compile(`
-        module main:
-
+        module main:        
         on {cond} int:
             let a := 3
 
@@ -195,6 +194,8 @@ test.skip('cond', () => {
             b + c
 
     `)
+
+    mod.$state.print();
     assert.deepEqual(mod.cond(), 10, 'cond')
     assert.deepEqual(mod["phi:"](1), 11, 'phi if')
     assert.deepEqual(mod["phi:"](10), 7, 'phi else')

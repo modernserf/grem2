@@ -1,4 +1,4 @@
-import { err, unknown } from "./error.ts"
+import { err, expected, unknown } from "./error.ts"
 import { RefType, TupleType, TYPES } from "./type.ts"
 import type { Type } from "./type.ts"
 import { valtype, } from "./wasm.ts"
@@ -21,6 +21,8 @@ type IRValueOf<T> = { type: Type } & (
     | { tag: 'do', block: BlockId }
     | { tag: 'if', cond: T, then: BlockId, else: BlockId }
     | { tag: 'while', cond: T, block: BlockId }
+    | { tag: 'phi' }
+    | { tag: 'phiResolve', phi: T, value: T, block: BlockId }
 )
 
 type MapIR<T, U> = (pre: IRValueOf<T>, post: IRValueOf<U>, index: Id) => U
@@ -99,6 +101,15 @@ export class IRGraphWriter extends IRGraph {
     alloca(valueType: Type) {
         return this.value({ tag: 'alloca', valueType, type: new RefType(valueType) })
     }
+    phi(type: Type) {
+        return this.value({ tag: 'phi', type })
+    }
+    phiResolve(phi: Id, block: BlockId, value: Id) {
+        const node = this.values[phi]
+        if (node.tag !== 'phi') expected('phi', node.tag)
+        node.type.check(this.typeof(value))
+        return this.value({ tag: 'phiResolve', phi, block, value, type: TYPES.void })
+    }
     stmt(idx: number) {
         this.currentBlock().push(idx)
     }
@@ -160,11 +171,12 @@ export class IRGraphWriter extends IRGraph {
         this.stack.push({ block, vars: new Map(), changes: new Map() })
     }
     endScope(returnValue?: Id): ScopeFrame & { type: Type } {
-        let type: Type = TYPES.void;
-        if (returnValue !== undefined) {
-            type = this.values[returnValue].type
+        const type = returnValue === undefined ? TYPES.void : this.values[returnValue].type
+        if (returnValue === undefined) {
+            this.currentBlock().push(this.op('void', [], TYPES.void, []))
         }
         return { ...(this.stack.pop() ?? err('stack underflow')), type }
+
     }
     private top(): ScopeFrame {
         return this.stack.at(-1) ?? err('stack underflow')
@@ -183,6 +195,7 @@ export class IRGraphReader extends IRGraph {
             case "alloca":
             case "param":
             case "do":
+            case "phi":
                 return fn(node, node, idx)
             case "tuple":
                 return fn(node, { ...node, items: node.items.map(idx => this.mapIR(idx, fn)) }, idx)
@@ -200,6 +213,8 @@ export class IRGraphReader extends IRGraph {
             case "if":
             case "while":
                 return fn(node, { ...node, cond: this.mapIR(node.cond, fn) }, idx)
+            case 'phiResolve':
+                return fn(node, { ...node, phi: this.mapIR(node.phi, fn), value: this.mapIR(node.value, fn) }, idx)
         }
     }
     allocateLocals(): { locals: Map<Id, number[]>, localCounts: Map<number, number> } {

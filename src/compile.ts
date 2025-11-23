@@ -86,23 +86,6 @@ class HandlerCompiler {
         }
     }
 
-    block(nodes: Stmt[], params: Param[] = []) {
-        this.graph.beginScope();
-
-        for (const [i, p] of params.entries()) {
-            const type = this.handler.paramTypes[i];
-            this.graph.define(this.binding(p.binding), this.param(type))
-        }
-
-        if (nodes.length === 0) return this.graph.endScope();
-
-        let res = 0;
-        for (const node of nodes) {
-            res = this.stmt(node)
-            this.graph.stmt(res)
-        }
-        return this.graph.endScope(res)
-    }
     callTarget(target: Expr) {
         if (target.tag === 'identifier') {
             const m = this.module.modules.get(target.value);
@@ -214,18 +197,21 @@ class HandlerCompiler {
                 const e = this.block(node.else)
                 t.type.check(e.type)
                 const changeKeys = new Set([...t.changes.keys(), ...e.changes.keys()])
-
-                for (const k of changeKeys) {
-                    todo()
-                    // const left = t.changes.get(k)?.next! ?? graph.get(k)
-                    // const right = e.changes.get(k)?.next! ?? graph.get(k)
-                    // graph.blocks[t.block].push()
-
-                    // t.block.push(IR.let(next, IR.get(left.type, left.index)))
-                    // e.block.push(IR.let(next, IR.get(right.type, right.index)))
-                    // graph.update(k, next)
+                const i = this.graph.if(c, t.block, e.block, e.type)
+                if (changeKeys.size) {
+                    this.graph.stmt(i);
+                    for (const k of changeKeys) {
+                        // TODO: memory vars
+                        const left = t.changes.get(k)?.next! ?? this.graph.identifier(k)
+                        const right = e.changes.get(k)?.next! ?? this.graph.identifier(k)
+                        const phi = this.graph.phi(this.graph.typeof(left))
+                        this.graph.stmt(phi);
+                        this.graph.blocks[t.block].push(this.graph.phiResolve(phi, t.block, left))
+                        this.graph.blocks[e.block].push(this.graph.phiResolve(phi, e.block, right))
+                        this.graph.update(k, phi);
+                    }
                 }
-                return this.graph.if(c, t.block, e.block, e.type)
+                return i
             }
 
         }
@@ -234,6 +220,28 @@ class HandlerCompiler {
     binding(node: Expr) {
         if (node.tag !== 'identifier') todo('binding')
         return node.value
+    }
+
+    block(nodes: Stmt[], params: Param[] = []) {
+        this.graph.beginScope();
+
+        for (const [i, p] of params.entries()) {
+            const type = this.handler.paramTypes[i];
+            this.graph.define(this.binding(p.binding), this.param(type))
+        }
+
+        if (nodes.length === 0) return this.graph.endScope();
+
+        let res = 0;
+        for (const node of nodes) {
+            res = this.stmt(node)
+            this.graph.stmt(res)
+        }
+        if (nodes.at(-1)?.tag === 'expr') {
+            return this.graph.endScope(res)
+        } else {
+            return this.graph.endScope()
+        }
     }
 
     stmt(node: Stmt): number {
