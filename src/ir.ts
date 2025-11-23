@@ -1,4 +1,4 @@
-import { err } from "./error.ts"
+import { err, unknown } from "./error.ts"
 import { RefType, TupleType, TYPES } from "./type.ts"
 import type { Type } from "./type.ts"
 import { valtype, } from "./wasm.ts"
@@ -41,8 +41,8 @@ export class IRGraph {
 }
 
 export class IRGraphWriter extends IRGraph {
-    stack: ScopeFrame[] = [];
-    value(node: IRValue): number {
+    private stack: ScopeFrame[] = [];
+    private value(node: IRValue): number {
         const idx = this.values.length;
         this.values.push(node);
         return idx
@@ -56,27 +56,48 @@ export class IRGraphWriter extends IRGraph {
     const(value: number, type: Type) {
         return this.value({ tag: 'const', value, type })
     }
-    tuple(items: Id[]) {
-        return this.value({ tag: 'tuple', items, type: new TupleType(items.map(x => this.values[x].type)) })
+    string(value: string) {
+        return this.value({ tag: 'string', value, type: TYPES.string })
     }
-    extract(target: Id, field: number, type: Type) {
+    param(type: Type) {
+        return this.value({ tag: 'param', type })
+    }
+    tuple(items: Id[], checkType?: Type) {
+        const type = new TupleType(items.map(x => this.values[x].type))
+        if (checkType) checkType.check(type);
+        return this.value({ tag: 'tuple', items, type })
+    }
+    extract(target: Id, field: number) {
+        const type = TupleType.unpackFields(this.typeof(target))[field] ?? unknown("field", field)
         return this.value({ tag: 'extract', target, field, type })
+    }
+    focus(ptr: Id, field: number) {
+        const baseType = TupleType.unpackFields(RefType.unwrap(this.typeof(ptr)))[field] ?? unknown("field", field)
+        return this.value({ tag: 'focus', ptr, field, type: new RefType(baseType) })
+    }
+    call(module: string, selector: string, args: Id[], type: Type) {
+        return this.value({ tag: 'call', module, selector, args, type })
+    }
+    op(selector: string, args: Id[], type: Type, instr: Bytes) {
+        return this.value({ tag: 'op', selector, args, type, instr })
+    }
+    do(block: BlockId, type: Type) {
+        return this.value({ tag: 'do', block, type })
     }
     if(cond: Id, then: BlockId, else_: BlockId, type: Type) {
         return this.value({ tag: 'if', cond, then, else: else_, type })
     }
-    ref(value: Id, binding?: string) {
-        const node = this.values[value]
-        // if this is a load, value is already a pointer
-        if (node.tag === 'load') return node.ptr
-        // make a pointer
-        const ptr = this.value({ tag: 'alloca', valueType: node.type, type: new RefType(node.type) })
-        const store = this.value({ tag: 'store', ptr, value, type: TYPES.void })
-        this.currentBlock().push(ptr, store);
-        if (binding) {
-            this.top().vars.set(binding, { tag: 'memory', pointer: ptr })
-        }
-        return ptr
+    load(ptr: Id, checkType?: Type) {
+        const type = RefType.unwrap(this.typeof(ptr))
+        if (checkType) checkType.check(type);
+        return this.value({ tag: 'load', type, ptr })
+    }
+    store(ptr: Id, value: Id) {
+        this.typeof(ptr).check(new RefType(this.typeof(value)))
+        return this.value({ tag: 'store', ptr, value, type: TYPES.void })
+    }
+    alloca(valueType: Type) {
+        return this.value({ tag: 'alloca', valueType, type: new RefType(valueType) })
     }
     stmt(idx: number) {
         this.currentBlock().push(idx)
@@ -115,7 +136,18 @@ export class IRGraphWriter extends IRGraph {
                 })
         }
     }
-    getFrame(name: string): ScopeFrame | null {
+    ref(name: string) {
+        const frame = this.getFrame(name) ?? err(`unknown var ${name}`)
+        const val = frame.vars.get(name)!
+        if (val.tag === 'memory') return val.pointer;
+
+        const ptr = this.alloca(this.typeof(val.index))
+        const store = this.store(ptr, val.index)
+        this.currentBlock().push(ptr, store);
+        this.top().vars.set(name, { tag: 'memory', pointer: ptr })
+        return ptr
+    }
+    private getFrame(name: string): ScopeFrame | null {
         for (let i = this.stack.length - 1; i >= 0; i--) {
             const frame = this.stack[i]
             if (frame.vars.has(name)) return frame
@@ -134,10 +166,10 @@ export class IRGraphWriter extends IRGraph {
         }
         return { ...(this.stack.pop() ?? err('stack underflow')), type }
     }
-    top(): ScopeFrame {
+    private top(): ScopeFrame {
         return this.stack.at(-1) ?? err('stack underflow')
     }
-    currentBlock(): IRBlock {
+    private currentBlock(): IRBlock {
         return this.blocks[this.top().block] ?? err('missing current block')
     }
 }

@@ -277,11 +277,11 @@ class Asm {
         if (block.length === 0) return []
         const out = []
         for (const id of block.slice(0, -1)) {
-            const node = this._graph.values[id]
+            const nodeType = this._graph.typeof(id)
             const wasm = this.wasmNode(id)
-            if (node.type.sizeof() > 0) {
+            if (nodeType.sizeof() > 0) {
                 if (this.visit(id)) {
-                    out.push([`%${id} : ${node.type.name()} =`, ...wasm, `;`, ...this.set(id)])
+                    out.push([`%${id} : ${nodeType.name()} =`, ...wasm, `;`, ...this.set(id)])
                 }
             } else {
                 out.push([...wasm, ';'])

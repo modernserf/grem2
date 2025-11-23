@@ -27,8 +27,8 @@ export class ModuleCompiler {
         for (const decl of module.body) {
             switch (decl.tag) {
                 case 'on': {
-                    const paramTypes = decl.params.map(param => typeExpr(this, param.type))
-                    const returnType = decl.returnType ? typeExpr(this, decl.returnType) : TYPES.void;
+                    const paramTypes = decl.params.map(param => this.typeExpr(param.type))
+                    const returnType = decl.returnType ? this.typeExpr(decl.returnType) : TYPES.void;
                     this.defineHandler(decl.selector, paramTypes, returnType)
                     break
                 }
@@ -39,136 +39,136 @@ export class ModuleCompiler {
             switch (decl.tag) {
                 case 'on': {
                     const handler = this.handlers.get(decl.selector)!
-                    const graph = ir2Builder(this, handler, decl.params, decl.body);
+                    const graph = HandlerCompiler.compile(this, handler, decl.params, decl.body);
                     out.push([decl.selector, graph])
                 }
             }
         }
         return out;
     }
-}
-
-export function typeExpr(m: ModuleCompiler, expr: Expr): Type {
-    switch (expr.tag) {
-        case 'identifier':
-            // TODO: lookup from module scope
-            return TYPES[expr.value] ?? unknown('type', expr.value)
-        case 'tuple':
-            return new TupleType(expr.items.map(t => typeExpr(m, t)))
-        case 'call':
-            if (expr.selector === "ref") return new RefType(typeExpr(m, expr.target))
-            unknown('type', expr.selector)
-        default:
-            todo('type expr')
+    typeExpr(expr: Expr): Type {
+        switch (expr.tag) {
+            case 'identifier':
+                // TODO: lookup from module scope
+                return TYPES[expr.value] ?? unknown('type', expr.value)
+            case 'tuple':
+                return new TupleType(expr.items.map(t => this.typeExpr(t)))
+            case 'call':
+                if (expr.selector === "ref") return new RefType(this.typeExpr(expr.target))
+                unknown('type', expr.selector)
+            default:
+                todo('type expr')
+        }
     }
 }
 
-export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]): IRGraphWriter {
-    const graph = new IRGraphWriter()
-    const rootBlock = block(body, params);
-    handler.returnType.check(rootBlock.type);
-    return graph;
-
-    function param(type: Type) {
+class HandlerCompiler {
+    module: ModuleCompiler;
+    handler: Handler;
+    graph = new IRGraphWriter()
+    constructor(module: ModuleCompiler, handler: Handler) {
+        this.module = module;
+        this.handler = handler;
+    }
+    static compile(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]) {
+        const c = new HandlerCompiler(module, handler)
+        const rootBlock = c.block(body, params);
+        handler.returnType.check(rootBlock.type);
+        return c.graph;
+    }
+    param(type: Type) {
         const words = type.words()
         if (words.length > 1) {
-            const items = words.map(item => graph.value({ tag: 'param', type: item }))
-            return graph.value({ tag: 'tuple', items, type })
+            const items = words.map(item => this.graph.param(item))
+            return this.graph.tuple(items)
         } else {
-            return graph.value({ tag: 'param', type })
+            return this.graph.param(type)
         }
     }
 
-    function block(nodes: Stmt[], params: Param[] = []) {
-        graph.beginScope();
+    block(nodes: Stmt[], params: Param[] = []) {
+        this.graph.beginScope();
 
         for (const [i, p] of params.entries()) {
-            const type = handler.paramTypes[i];
-            graph.define(binding(p.binding), param(type))
+            const type = this.handler.paramTypes[i];
+            this.graph.define(this.binding(p.binding), this.param(type))
         }
 
-        if (nodes.length === 0) return graph.endScope();
+        if (nodes.length === 0) return this.graph.endScope();
 
         let res = 0;
         for (const node of nodes) {
-            res = stmt(node)
-            graph.stmt(res)
+            res = this.stmt(node)
+            this.graph.stmt(res)
         }
-        return graph.endScope(res)
+        return this.graph.endScope(res)
     }
-
-
-    function callTarget(target: Expr) {
+    callTarget(target: Expr) {
         if (target.tag === 'identifier') {
-            const m = module.modules.get(target.value);
+            const m = this.module.modules.get(target.value);
             if (m) return { tag: 'module', moduleName: target.value, module: m } as const
         }
-        const res = expr(target);
-        const type = graph.values[res].type
+        const res = this.expr(target);
+        const type = this.graph.typeof(res)
         return { tag: 'expr', expr: res, moduleName: type.name(), type } as const
     }
 
-    function expr(node: Expr): number {
+    expr(node: Expr): number {
         switch (node.tag) {
             case 'int':
-                return graph.const(node.value, TYPES.int)
+                return this.graph.const(node.value, TYPES.int)
             case 'float':
-                return graph.const(node.value, TYPES.float)
+                return this.graph.const(node.value, TYPES.float)
             case 'string':
-                return graph.value({ tag: 'string', type: TYPES.string, value: node.value })
+                return this.graph.string(node.value)
             case 'boolean':
-                return graph.const(node.value ? 1 : 0, TYPES.bool)
+                return this.graph.const(node.value ? 1 : 0, TYPES.bool)
             case 'identifier':
-                return graph.identifier(node.value)
+                return this.graph.identifier(node.value)
             case 'tuple':
-                return graph.tuple(node.items.map(expr))
+                return this.graph.tuple(node.items.map((item) => this.expr(item)))
             case 'call': {
                 // TODO: maybe these should be custom syntax instead of calls
                 if (node.selector === 'ref') {
-                    const binding = node.target.tag === 'identifier' ? node.target.value : undefined
-                    return graph.ref(expr(node.target), binding);
+                    const binding = node.target.tag === 'identifier' ? node.target.value : todo('inline ref')
+                    return this.graph.ref(binding);
                 }
                 if (node.selector === 'deref') {
-                    const ptr = expr(node.target);
-                    const type = RefType.unwrap(graph.typeof(ptr))
-                    return graph.value({ tag: 'load', type, ptr })
+                    const ptr = this.expr(node.target);
+                    return this.graph.load(ptr)
                 }
                 if (node.selector === 'deref:') {
-                    const ptr = expr(node.target);
-                    const value = expr(node.args[0]);
-                    return graph.value({ tag: 'store', type: TYPES.void, ptr, value })
+                    const ptr = this.expr(node.target);
+                    const value = this.expr(node.args[0]);
+                    return this.graph.store(ptr, value)
                 }
                 if (node.selector === 'new') {
-                    const target = expr(node.target);
-                    const type = graph.typeof(target)
-                    const size = graph.const(type.sizeof(), TYPES.int)
-                    const ptr = graph.value({
-                        tag: 'call', type: new RefType(type), module: "memory", selector: 'malloc:',
-                        args: [size],
-                    })
-                    graph.currentBlock().push(ptr);
-                    const store = graph.value({ tag: 'store', type: TYPES.void, ptr, value: target })
-                    graph.currentBlock().push(store);
+                    const target = this.expr(node.target);
+                    const type = this.graph.typeof(target)
+                    const size = this.graph.const(type.sizeof(), TYPES.int)
+                    const ptr = this.graph.call("memory", "malloc:", [size], new RefType(type))
+                    this.graph.stmt(ptr);
+                    const store = this.graph.store(ptr, target)
+                    this.graph.stmt(store);
                     return ptr
                 }
                 if (node.selector === 'as:') {
-                    const e = expr(node.target);
-                    const et = graph.typeof(e);
-                    const t = typeExpr(module, node.args[0])
+                    const e = this.expr(node.target);
+                    const et = this.graph.typeof(e);
+                    const t = this.module.typeExpr(node.args[0])
 
                     if (et.sizeof() !== t.sizeof()) todo('size mismatch')
                     // a no-op function that just changes the type
-                    return graph.value({ tag: 'op', args: [e], type: t, instr: [], selector: `as ${t.name()}` })
+                    return this.graph.op(`as ${t.name()}`, [e], t, [])
                 }
 
-                const tgt = callTarget(node.target)
-                const args = node.args.map(expr);
+                const tgt = this.callTarget(node.target)
+                const args = node.args.map((n) => this.expr(n));
 
                 if (tgt.tag === 'expr' && (tgt.type instanceof TupleType)) {
                     const field = Number(node.selector)
                     if (Number.isNaN(field)) todo()
-                    const fieldType = tgt.type.items[field] ?? todo()
-                    return graph.extract(tgt.expr, field, fieldType)
+                    return this.graph.extract(tgt.expr, field)
                 }
                 if (tgt.tag === 'expr' &&
                     (tgt.type instanceof RefType) &&
@@ -176,8 +176,7 @@ export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Par
 
                     const field = Number(node.selector)
                     if (Number.isNaN(field)) todo()
-                    const fieldType = tgt.type.refType.items[field] ?? todo()
-                    return graph.value({ tag: 'focus', field, ptr: tgt.expr, type: new RefType(fieldType) })
+                    return this.graph.focus(tgt.expr, field)
                 }
 
                 let handler: Handler
@@ -191,34 +190,28 @@ export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Par
                         break
                 }
                 for (const [i, paramType] of handler.paramTypes.entries()) {
-                    paramType.check(graph.typeof(args[i]))
+                    paramType.check(this.graph.typeof(args[i]))
                 }
                 switch (handler.tag) {
                     case 'primitive':
-                        return graph.value({
-                            tag: 'op', selector: handler.selector, instr: handler.bytes,
-                            args, type: handler.returnType
-                        })
+                        return this.graph.op(handler.selector ?? "", args, handler.returnType, handler.bytes)
                     case 'func':
-                        return graph.value({
-                            tag: 'call', module: tgt.moduleName, selector: handler.selector!,
-                            args, type: handler.returnType
-                        })
+                        return this.graph.call(tgt.moduleName, handler.selector!, args, handler.returnType)
                 }
             }
             case 'do': {
-                const res = block(node.block)
+                const res = this.block(node.block)
                 for (const [name, { next }] of res.changes) {
-                    graph.update(name, next)
+                    this.graph.update(name, next)
                 }
-                return graph.value({ tag: 'do', type: res.type, block: res.block })
+                return this.graph.do(res.block, res.type)
             }
             case 'if': {
                 if (node.conds.length > 1) todo('else if')
-                const c = expr(node.conds[0].cond)
-                TYPES.bool.check(graph.typeof(c))
-                const t = block(node.conds[0].then)
-                const e = block(node.else)
+                const c = this.expr(node.conds[0].cond)
+                TYPES.bool.check(this.graph.typeof(c))
+                const t = this.block(node.conds[0].then)
+                const e = this.block(node.else)
                 t.type.check(e.type)
                 const changeKeys = new Set([...t.changes.keys(), ...e.changes.keys()])
 
@@ -232,31 +225,31 @@ export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Par
                     // e.block.push(IR.let(next, IR.get(right.type, right.index)))
                     // graph.update(k, next)
                 }
-                return graph.if(c, t.block, e.block, e.type)
+                return this.graph.if(c, t.block, e.block, e.type)
             }
 
         }
     }
 
-    function binding(node: Expr) {
+    binding(node: Expr) {
         if (node.tag !== 'identifier') todo('binding')
         return node.value
     }
 
-    function stmt(node: Stmt): number {
+    stmt(node: Stmt): number {
         switch (node.tag) {
             case 'expr':
-                return expr(node.expr)
+                return this.expr(node.expr)
             case 'let':
-                return graph.define(binding(node.binding), expr(node.expr))
+                return this.graph.define(this.binding(node.binding), this.expr(node.expr))
             case "assign":
                 if (node.target.tag === 'call' && node.target.args.length === 0) {
-                    return expr({
+                    return this.expr({
                         tag: 'call', selector: `${node.target.selector}:`,
                         target: node.target.target, args: [node.expr]
                     })
                 } else {
-                    return graph.update(binding(node.target), expr(node.expr));
+                    return this.graph.update(this.binding(node.target), this.expr(node.expr));
                 }
             case 'while': {
                 todo()
