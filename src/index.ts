@@ -8,10 +8,10 @@ import { ModuleCompiler } from "./compile.ts";
 
 export function compile(src: string | ASTModule): Record<string, any> {
     const $state = {} as any
+    const ast = typeof src === "string" ? parse(src) : src
+    const imports = getImports($state)
+    const allLogBytes: Array<number | string>[] = []
     try {
-        const ast = typeof src === "string" ? parse(src) : src
-        const imports = getImports($state)
-        const allLogBytes: Array<number | string>[] = []
         $state.print = () => {
             for (const b of allLogBytes) {
                 console.log(b.filter(t => typeof t === 'string').join(' ').replace(/;/g, ';\n'))
@@ -157,7 +157,7 @@ function build(ast: ASTModule, imports: Import[]): { bytes: Bytes, logBytes: Arr
         asm.defineHandler(name, selector, paramTypes, returnType)
     }
     for (const [selector, graph] of xs) {
-        const ls = asm.compileHandler(graph)
+        const ls = asm.compileHandler(graph.toReader())
         logBytes.push(['func', selector, '{\n', ...ls, '\n}']);
     };
     return { bytes: asm.compile(), logBytes: logBytes.flat() }

@@ -2,7 +2,7 @@ import type { Param, Expr, Stmt, Module } from "./ast.ts"
 import { todo, unknown } from "./error.ts";
 import { RefType, TupleType, TYPES } from "./type.ts";
 import type { Type, Handler } from "./type.ts";
-import { IRGraph } from './ir.ts'
+import { IRGraphWriter } from './ir.ts'
 
 type IModule = {
     handlers: Map<string, Handler>
@@ -23,7 +23,7 @@ export class ModuleCompiler {
     defineHandler(selector: string, paramTypes: Type[], returnType: Type) {
         this.handlers.set(selector, { tag: 'func', selector, paramTypes, returnType, module: this.name })
     }
-    compile(module: Module): [string, IRGraph][] {
+    compile(module: Module): [string, IRGraphWriter][] {
         for (const decl of module.body) {
             switch (decl.tag) {
                 case 'on': {
@@ -34,7 +34,7 @@ export class ModuleCompiler {
                 }
             }
         }
-        const out: [string, IRGraph][] = []
+        const out: [string, IRGraphWriter][] = []
         for (const decl of module.body) {
             switch (decl.tag) {
                 case 'on': {
@@ -63,8 +63,8 @@ export function typeExpr(m: ModuleCompiler, expr: Expr): Type {
     }
 }
 
-export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]): IRGraph {
-    const graph = new IRGraph()
+export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]): IRGraphWriter {
+    const graph = new IRGraphWriter()
     const rootBlock = block(body, params);
     handler.returnType.check(rootBlock.type);
     return graph;
@@ -119,7 +119,7 @@ export function ir2Builder(module: ModuleCompiler, handler: Handler, params: Par
             case 'boolean':
                 return graph.const(node.value ? 1 : 0, TYPES.bool)
             case 'identifier':
-                return graph.get(node.value)
+                return graph.identifier(node.value)
             case 'tuple':
                 return graph.tuple(node.items.map(expr))
             case 'call': {

@@ -28,26 +28,42 @@ type MapIR<T, U> = (pre: IRValueOf<T>, post: IRValueOf<U>, index: Id) => U
 type IRValue = IRValueOf<Id>
 type IRBlock = Id[];
 
+type Var = { tag: 'local', index: Id } | { tag: 'memory', pointer: Id }
 type VarChange = { prev: Id, next: Id }
-type ScopeFrame = { block: BlockId, vars: Map<string, Id>, changes: Map<string, VarChange> }
+type ScopeFrame = { block: BlockId, vars: Map<string, Var>, changes: Map<string, VarChange> }
 
 export class IRGraph {
     values: IRValue[] = [];
     blocks: IRBlock[] = [];
+    typeof(id: Id): Type {
+        return this.values[id].type
+    }
+}
+
+export class IRGraphWriter extends IRGraph {
     stack: ScopeFrame[] = [];
     value(node: IRValue): number {
         const idx = this.values.length;
         this.values.push(node);
         return idx
     }
-    typeof(id: Id): Type {
-        return this.values[id].type
+    toReader() {
+        const reader = new IRGraphReader;
+        reader.values = this.values;
+        reader.blocks = this.blocks;
+        return reader;
     }
     const(value: number, type: Type) {
         return this.value({ tag: 'const', value, type })
     }
     tuple(items: Id[]) {
         return this.value({ tag: 'tuple', items, type: new TupleType(items.map(x => this.values[x].type)) })
+    }
+    extract(target: Id, field: number, type: Type) {
+        return this.value({ tag: 'extract', target, field, type })
+    }
+    if(cond: Id, then: BlockId, else_: BlockId, type: Type) {
+        return this.value({ tag: 'if', cond, then, else: else_, type })
     }
     ref(value: Id, binding?: string) {
         const node = this.values[value]
@@ -58,36 +74,46 @@ export class IRGraph {
         const store = this.value({ tag: 'store', ptr, value, type: TYPES.void })
         this.currentBlock().push(ptr, store);
         if (binding) {
-            const load = this.value({ tag: 'load', ptr, type: node.type })
-            this.update(binding, load);
+            this.top().vars.set(binding, { tag: 'memory', pointer: ptr })
         }
         return ptr
     }
-    extract(target: Id, field: number, type: Type) {
-        return this.value({ tag: 'extract', target, field, type })
-    }
-    if(cond: Id, then: BlockId, else_: BlockId, type: Type) {
-        return this.value({ tag: 'if', cond, then, else: else_, type })
-    }
-
     stmt(idx: number) {
         this.currentBlock().push(idx)
     }
     define(name: string, index: Id): Id {
-        this.top().vars.set(name, index)
+        this.top().vars.set(name, { tag: 'local', index })
         return index
     }
     update(name: string, next: Id): Id {
         const frame = this.getFrame(name) ?? err(`unknown var ${name}`)
         const prev = frame.vars.get(name)!;
-        if (frame !== this.top()) this.top().changes.set(name, { prev, next })
-        this.typeof(prev).check(this.typeof(next))
-        this.top().vars.set(name, next)
+        switch (prev.tag) {
+            case 'local':
+                this.typeof(prev.index).check(this.typeof(next))
+                if (frame !== this.top()) this.top().changes.set(name, { prev: prev.index, next })
+                this.top().vars.set(name, { tag: 'local', index: next })
+                break
+            case 'memory':
+                this.typeof(prev.pointer).check(new RefType(this.typeof(next)))
+                this.stmt(
+                    this.value({ tag: 'store', ptr: prev.pointer, value: next, type: TYPES.void })
+                )
+                break
+        }
         return next
     }
-    get(name: string): Id {
+    identifier(name: string): number {
         const frame = this.getFrame(name) ?? err(`unknown var ${name}`)
-        return frame.vars.get(name)!
+        const val = frame.vars.get(name)!
+        switch (val.tag) {
+            case 'local':
+                return val.index
+            case 'memory':
+                return this.value({
+                    tag: 'load', ptr: val.pointer, type: RefType.unwrap(this.typeof(val.pointer))
+                })
+        }
     }
     getFrame(name: string): ScopeFrame | null {
         for (let i = this.stack.length - 1; i >= 0; i--) {
@@ -114,6 +140,9 @@ export class IRGraph {
     currentBlock(): IRBlock {
         return this.blocks[this.top().block] ?? err('missing current block')
     }
+}
+
+export class IRGraphReader extends IRGraph {
     mapIR<T>(idx: Id, fn: MapIR<Id, T>): T {
         const node = this.values[idx]
         switch (node.tag) {

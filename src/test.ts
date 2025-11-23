@@ -108,11 +108,23 @@ test('pointers', () => {
         on {wild pointer} int{ref}:
             let a := 1
             a{ref}
+
+        on {change seq} (int, int, int):
+            let a := 1
+            let b := a{ref}
+            let a0 := a
+            b{deref} := 2
+            let a1 := a
+            b{deref} := 3
+            let a2 := a
+            (a0, a1, a2)
+
     `)
     assert.deepEqual(mod.pointer(), 1, 'pointers')
     assert.deepEqual(mod.change(), 2, 'pointer assign')
     assert.deepEqual(mod["deref method"](), 3, 'deref method')
     assert.deepEqual(mod["wild pointer"](), 1020)
+    assert.deepEqual(mod["change seq"](), [1, 2, 3])
 })
 
 test('bools', () => {

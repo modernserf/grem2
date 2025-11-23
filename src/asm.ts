@@ -6,7 +6,7 @@ import {
     global, globalsec, globaltype, import_, importdesc, importsec, limits,
     mem, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec,
 } from "./wasm.ts"
-import type { IRGraph } from "./ir.ts";
+import type { IRGraphReader } from "./ir.ts";
 
 type Id = number;
 type BlockId = number;
@@ -90,7 +90,7 @@ export class ModuleAsm {
         this.exports.push({ tag: 'func', funcidx, name: selector })
         this.addFunc(module, selector, funcidx)
     }
-    compileHandler(graph: IRGraph) {
+    compileHandler(graph: IRGraphReader) {
         const { locals, localCounts } = graph.allocateLocals();
         const { offsets, stackOffset } = graph.allocateStackMemory();
         const ctx = new Asm(this, graph, locals, offsets)
@@ -149,9 +149,9 @@ class Asm {
     visited = new Set<Id>();
     _locals: Map<Id, number[]>;
     _offsets: Map<Id, number>;
-    _graph: IRGraph;
+    _graph: IRGraphReader;
     _module: ModuleAsm;
-    constructor(module: ModuleAsm, graph: IRGraph, locals: Map<Id, number[]>, offsets: Map<Id, number>) {
+    constructor(module: ModuleAsm, graph: IRGraphReader, locals: Map<Id, number[]>, offsets: Map<Id, number>) {
         this._module = module;
         this._graph = graph;
         this._locals = locals;
