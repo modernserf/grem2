@@ -62,6 +62,8 @@ export class IRGraphWriter extends IRGraph {
     string(value: string) {
         return this.value({ tag: 'string', value, type: TYPES.string })
     }
+    // step 1: do the param unwinding here instead of in compile
+    // step 2: do it in assign locals instead of here
     param(type: Type) {
         return this.value({ tag: 'param', type })
     }

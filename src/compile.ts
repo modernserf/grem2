@@ -76,16 +76,6 @@ class HandlerCompiler {
         handler.returnType.check(rootBlock.type);
         return c.graph;
     }
-    param(type: Type) {
-        const words = type.words()
-        if (words.length > 1) {
-            const items = words.map(item => this.graph.param(item))
-            return this.graph.tuple(items)
-        } else {
-            return this.graph.param(type)
-        }
-    }
-
     callTarget(target: Expr) {
         if (target.tag === 'identifier') {
             const m = this.module.modules.get(target.value);
@@ -228,7 +218,7 @@ class HandlerCompiler {
 
         for (const [i, p] of params.entries()) {
             const type = this.handler.paramTypes[i];
-            this.graph.define(this.binding(p.binding), this.param(type))
+            this.graph.define(this.binding(p.binding), this.graph.param(type))
         }
 
         if (nodes.length === 0) return this.graph.endScope();
