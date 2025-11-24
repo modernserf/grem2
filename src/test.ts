@@ -214,7 +214,6 @@ test('cond', () => {
             a
     `)
 
-    mod.$state.print();
     assert.deepEqual(mod.cond(), 10, 'cond')
     assert.deepEqual(mod["phi:"](1), 11, 'phi if')
     assert.deepEqual(mod["phi:"](10), 7, 'phi else')
@@ -222,7 +221,7 @@ test('cond', () => {
     assert.deepEqual(mod["mem inner"](), 4, "mem inner")
 })
 
-test.skip('while', () => {
+test('while', () => {
     const mod = compile(`
         module main:
 
@@ -242,6 +241,7 @@ test.skip('while', () => {
                 n * main{factorial recursive: n - 1}
             end
     `)
+    mod.$state.print()
     assert.deepEqual(mod["factorial:"](2), 2)
     assert.deepEqual(mod["factorial:"](3), 6)
     assert.deepEqual(mod["factorial:"](4), 24)

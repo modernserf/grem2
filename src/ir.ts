@@ -90,6 +90,9 @@ export class IRGraphWriter extends IRGraph {
     if(cond: Id, then: BlockId, else_: BlockId, type: Type) {
         return this.value({ tag: 'if', cond, then, else: else_, type })
     }
+    while(cond: Id, block: BlockId) {
+        return this.value({ tag: 'while', cond, block, type: TYPES.void })
+    }
     load(ptr: Id, checkType?: Type) {
         const type = RefType.unwrap(this.typeof(ptr))
         if (checkType) checkType.check(type);
@@ -111,7 +114,11 @@ export class IRGraphWriter extends IRGraph {
         node.type.check(this.typeof(value))
         return this.value({ tag: 'phiResolve', phi, block, value, type: TYPES.void })
     }
+    phiPlaceholder(value: Id) {
+        return this.value({ tag: 'phiResolve', phi: -1, block: this.top().block, value, type: TYPES.void })
+    }
     let(idx: number) {
+        if (this.typeof(idx).sizeof() === 0) todo('void lets')
         this.currentBlock().push({ tag: 'let', value: idx })
         return idx;
     }
@@ -141,7 +148,7 @@ export class IRGraphWriter extends IRGraph {
                 break
             case 'memory':
                 this.typeof(prev.pointer).check(new RefType(this.typeof(next)))
-                this.let(
+                this.push(
                     this.value({ tag: 'store', ptr: prev.pointer, value: next, type: TYPES.void })
                 )
                 break
@@ -187,7 +194,7 @@ export class IRGraphWriter extends IRGraph {
         const type = returnValue === undefined ? TYPES.void : this.values[returnValue].type
         return { ...(this.stack.pop() ?? err('stack underflow')), type }
     }
-    private top(): ScopeFrame {
+    top(): ScopeFrame {
         return this.stack.at(-1) ?? err('stack underflow')
     }
     private currentBlock(): IRBlock {
@@ -243,7 +250,7 @@ export class IRGraphReader extends IRGraph {
             // params have the first block of locals assigned to them,
             // fields always need a local allocated as swap space
             ...this.values.flatMap((node, idx) =>
-                ['param', 'extract'].includes(node.tag) ? [idx] : [])
+                ['param', 'extract', 'phi'].includes(node.tag) ? [idx] : [])
         ])
 
         for (const id of usesLocals) {

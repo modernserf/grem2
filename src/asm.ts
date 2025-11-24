@@ -5,6 +5,8 @@ import {
     code, codesec, data, datasec, export_, exportdesc, exportsec, funcsec, functype,
     global, globalsec, globaltype, import_, importdesc, importsec, limits,
     mem, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec,
+    blocktype,
+    labelidx,
 } from "./wasm.ts"
 import type { IRGraphReader } from "./ir.ts";
 
@@ -274,6 +276,14 @@ class Asm {
                         ...this.wasmBlock(node.else), `}`, instr.end,
                     ]
                 case "while":
+                    return [
+                        `while`, instr.loop, blocktype.empty,
+                        ...node.cond, instr.if, blocktype.empty, `{\n`,
+                        ...this.wasmBlock(node.block),
+                        `}`, instr.br, ...labelidx(1),
+                        instr.end, instr.end,
+                    ]
+
                     todo()
                 case "phiResolve": {
                     const phi = (before as any).phi

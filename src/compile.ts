@@ -132,7 +132,7 @@ class HandlerCompiler {
                     const ptr = this.graph.call("memory", "malloc:", [size], new RefType(type))
                     this.graph.let(ptr);
                     const store = this.graph.store(ptr, target)
-                    this.graph.push(store);
+                    this.graph.drop(store);
                     return ptr
                 }
                 if (node.selector === 'as:') {
@@ -199,13 +199,12 @@ class HandlerCompiler {
                 const changeKeys = new Set([...t.changes.keys(), ...e.changes.keys()])
                 const i = this.graph.if(c, t.block, e.block, e.type)
                 if (!changeKeys.size) return i
-                this.graph.let(i);
                 for (const k of changeKeys) {
                     const prev = this.graph.getVar(k)
                     if (prev.tag === 'memory') unreachable()
                     const left = t.changes.get(k)?.next! ?? prev.index;
                     const right = e.changes.get(k)?.next! ?? prev.index;
-                    const phi = this.graph.let(this.graph.phi(this.graph.typeof(left)))
+                    const phi = this.graph.phi(this.graph.typeof(left))
                     this.graph.blocks[t.block].push({
                         tag: 'push', value: this.graph.phiResolve(phi, t.block, left)
                     })
@@ -216,7 +215,6 @@ class HandlerCompiler {
                 }
                 return i
             }
-
         }
     }
 
@@ -255,7 +253,7 @@ class HandlerCompiler {
                 return this.graph.let(this.graph.define(this.binding(node.binding), this.expr(node.expr)))
             case "assign":
                 if (node.target.tag === 'call' && node.target.args.length === 0) {
-                    return this.graph.push(this.expr({
+                    return this.graph.drop(this.expr({
                         tag: 'call', selector: `${node.target.selector}:`,
                         target: node.target.target, args: [node.expr]
                     }))
@@ -263,24 +261,29 @@ class HandlerCompiler {
                     return this.graph.let(this.graph.update(this.binding(node.target), this.expr(node.expr)));
                 }
             case 'while': {
-                todo()
-                // // do a first pass of the loop block
-                // const body1 = block(node.body)
-                // // add changes to parent block
-                // for (const [key, v] of body1.changes) {
-                //     const idx = store(IR.get(v.prev.type, v.prev.index))
-                //     scope.assign(key, idx)
-                // }
-                // // do a second pass of loop block, which will now reference changed vars
-                // const body2 = block(node.body)
-                // // add changes to loop block
-                // for (const [_, v] of body2.changes) {
-                //     body2.block.push(IR.let(v.prev.index, IR.get(v.next.type, v.next.index)))
-                // }
-
-                // const cond = block([{ tag: 'expr', expr: node.cond }]).block[0]
-                // currentBlock.push(IR.while(cond, body2.block))
-                // return null
+                // do a first pass of the loop block
+                const body1 = this.block(node.body)
+                // add changes to parent block
+                const phis = new Map()
+                for (const [key, _] of body1.changes) {
+                    const prev = this.graph.getVar(key)
+                    if (prev.tag === 'memory') unreachable()
+                    const phi = this.graph.phi(this.graph.typeof(prev.index))
+                    phis.set(key, phi)
+                    this.graph.push(this.graph.phiResolve(phi, this.graph.top().block, prev.index))
+                    this.graph.update(key, phi)
+                }
+                // do a second pass of loop block, which will now reference changed vars
+                const body2 = this.block(node.body)
+                // add changes to loop block
+                for (const [key, v] of body2.changes) {
+                    const phi = phis.get(key)
+                    this.graph.blocks[body2.block].push({
+                        tag: 'push', value: this.graph.phiResolve(phi, this.graph.top().block, v.next)
+                    })
+                }
+                const cond = this.expr(node.cond)
+                return this.graph.push(this.graph.while(cond, body2.block))
             }
 
         }
