@@ -62,6 +62,15 @@ export class ModuleCompiler {
     }
 }
 
+type Id = number
+type CallTarget =
+    | { tag: 'expr', expr: Id }
+    | { tag: 'identifier', name: string, expr: Id }
+    | { tag: 'type', type: Type }
+    | { tag: 'module', name: string, module: IModule }
+type CallHandler =
+    | Handler
+
 class HandlerCompiler {
     module: ModuleCompiler;
     handler: Handler;
@@ -76,16 +85,35 @@ class HandlerCompiler {
         handler.returnType.check(rootBlock.type);
         return c.graph;
     }
-    callTarget(target: Expr) {
+    callTarget(target: Expr): CallTarget {
         if (target.tag === 'identifier') {
+            if (TYPES[target.tag]) {
+                return { tag: 'type', type: TYPES[target.tag] }
+            }
             const m = this.module.modules.get(target.value);
-            if (m) return { tag: 'module', moduleName: target.value, module: m } as const
+            if (m) return { tag: 'module', name: target.value, module: m }
+            return { tag: 'identifier', name: target.value, expr: this.expr(target) }
         }
-        const res = this.expr(target);
-        const type = this.graph.typeof(res)
-        return { tag: 'expr', expr: res, moduleName: type.name(), type } as const
+        return { tag: 'expr', expr: this.expr(target) }
     }
-
+    callHandler(target: CallTarget, selector: string): CallHandler {
+        switch (target.tag) {
+            case "module":
+                return target.module.handlers.get(selector) ?? unknown('handler', selector)
+            case "identifier":
+                if (selector === 'ref') {
+                    const type = this.graph.typeof(target.expr)
+                    return {
+                        tag: 'ref', name: target.name, paramTypes: [type], returnType: new RefType(type)
+                    };
+                }
+            // falltrough
+            case "expr":
+                return this.graph.typeof(target.expr).getHandler(selector) ?? unknown('handler', selector)
+            case "type":
+                todo('type fns')
+        }
+    }
     expr(node: Expr): number {
         switch (node.tag) {
             case 'int':
@@ -101,66 +129,29 @@ class HandlerCompiler {
             case 'tuple':
                 return this.graph.tuple(node.items.map((item) => this.expr(item)))
             case 'call': {
-                // TODO: maybe these should be custom syntax instead of calls
-                if (node.selector === 'ref') {
-                    const binding = node.target.tag === 'identifier' ? node.target.value : todo('inline ref')
-                    return this.graph.ref(binding);
-                }
-                if (node.selector === 'deref') {
-                    const ptr = this.expr(node.target);
-                    return this.graph.load(ptr)
-                }
-                if (node.selector === 'deref:') {
-                    const ptr = this.expr(node.target);
-                    const value = this.expr(node.args[0]);
-                    return this.graph.store(ptr, value)
-                }
                 if (node.selector === 'new') {
                     const target = this.expr(node.target);
                     const type = this.graph.typeof(target)
                     const size = this.graph.const(type.sizeof(), TYPES.int)
                     const ptr = this.graph.call("memory", "malloc:", [size], new RefType(type))
                     this.graph.let(ptr);
-                    const store = this.graph.store(ptr, target)
-                    this.graph.drop(store);
+                    this.graph.push(this.graph.store(ptr, target));
                     return ptr
                 }
                 if (node.selector === 'as:') {
                     const e = this.expr(node.target);
                     const et = this.graph.typeof(e);
                     const t = this.module.typeExpr(node.args[0])
-
                     if (et.sizeof() !== t.sizeof()) todo('size mismatch')
                     // a no-op function that just changes the type
                     return this.graph.op(`as ${t.name()}`, [e], t, [])
                 }
 
-                const tgt = this.callTarget(node.target)
+                const target = this.callTarget(node.target)
+                const handler = this.callHandler(target, node.selector)
                 const args = node.args.map((n) => this.expr(n));
-
-                if (tgt.tag === 'expr' && (tgt.type instanceof TupleType)) {
-                    const field = Number(node.selector)
-                    if (Number.isNaN(field)) todo()
-                    return this.graph.extract(tgt.expr, field)
-                }
-                if (tgt.tag === 'expr' &&
-                    (tgt.type instanceof RefType) &&
-                    (tgt.type.refType instanceof TupleType)) {
-
-                    const field = Number(node.selector)
-                    if (Number.isNaN(field)) todo()
-                    return this.graph.focus(tgt.expr, field)
-                }
-
-                let handler: Handler
-                switch (tgt.tag) {
-                    case 'module':
-                        handler = tgt.module.handlers.get(node.selector) ?? unknown('handler', node.selector)
-                        break
-                    case 'expr':
-                        args.unshift(tgt.expr)
-                        handler = tgt.type.getHandler(node.selector) ?? unknown('handler', node.selector)
-                        break
+                if (target.tag === 'expr' || target.tag === 'identifier') {
+                    args.unshift(target.expr)
                 }
                 for (const [i, paramType] of handler.paramTypes.entries()) {
                     paramType.check(this.graph.typeof(args[i]))
@@ -169,7 +160,17 @@ class HandlerCompiler {
                     case 'primitive':
                         return this.graph.op(handler.selector ?? "", args, handler.returnType, handler.bytes)
                     case 'func':
-                        return this.graph.call(tgt.moduleName, handler.selector!, args, handler.returnType)
+                        return this.graph.call(handler.module, handler.selector, args, handler.returnType)
+                    case 'ref':
+                        return this.graph.ref(handler.name);
+                    case 'load':
+                        return this.graph.load(args[0])
+                    case 'store':
+                        return this.graph.store(args[0], args[1])
+                    case 'extract':
+                        return this.graph.extract(args[0], handler.index)
+                    case 'focus':
+                        return this.graph.focus(args[0], handler.index)
                 }
             }
             case 'do': {

@@ -101,7 +101,12 @@ export class ModuleAsm {
         return logBytes
     }
     funcidx(module: string, selector: string): Bytes {
-        return funcidx(this.funcidxs.get(module)!.get(selector)!)
+        try {
+            return funcidx(this.funcidxs.get(module)!.get(selector)!)
+        } catch (e) {
+            console.log({ module, selector }, this.funcidxs)
+            throw e
+        }
     }
     compile(): Bytes {
         return module([
@@ -283,8 +288,6 @@ class Asm {
                         `}`, instr.br, ...labelidx(1),
                         instr.end, instr.end,
                     ]
-
-                    todo()
                 case "phiResolve": {
                     const phi = (before as any).phi
                     return [`ϕ %${phi} =`, ...node.value, ...this.set(phi)]

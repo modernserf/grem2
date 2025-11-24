@@ -138,7 +138,7 @@ function build(ast: ASTModule, imports: Import[]): { bytes: Bytes, logBytes: Arr
         asm.loadImport(i)
         const m = module.modules.get(i.module) ?? unknown('module', i.module)
         m.handlers.set(i.selector, {
-            tag: 'func', selector: i.selector, module: name,
+            tag: 'func', selector: i.selector, module: i.module,
             paramTypes: i.paramTypes, returnType: i.returnType,
         })
     }

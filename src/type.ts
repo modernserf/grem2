@@ -6,9 +6,14 @@ function expectedType(e: Type, r: Type): never {
     expected(e.name(), r.name())
 }
 
-export type Handler = { paramTypes: Type[], returnType: Type, selector?: string, pure?: boolean } & (
-    | { tag: 'primitive', bytes: Bytes }
+export type Handler = { paramTypes: Type[], returnType: Type } & (
+    | { tag: 'primitive', bytes: Bytes, selector: string }
     | { tag: 'func', module: string, selector: string }
+    | { tag: 'ref', name: string }
+    | { tag: 'load' }
+    | { tag: 'store' }
+    | { tag: 'extract', index: number }
+    | { tag: 'focus', index: number }
 )
 
 export interface Type {
@@ -20,7 +25,6 @@ export interface Type {
     sizeof(): number; // -- memory size, is void
     blocktype(): number; // -- if exprs
     bytes(value: any): Bytes; // -- const
-
     words(): Type[]
 }
 
@@ -110,20 +114,30 @@ TYPES.float.handlers = new Map([
     [">=:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.ge] },],
 ].map(addSelector))
 
+function parseField(number: string): number | undefined {
+    const n = Number(number)
+    if (Number.isNaN(n)) return undefined
+    return n
+}
+
 export const refInstr = instr.i32;
 export class RefType implements Type {
     refType: Type;
-    handlers: Map<string, Handler>;
     static unwrap(t: Type) {
         if (t instanceof RefType) return t.refType;
         expected('ref', t.name())
     }
     constructor(refType: Type) {
         this.refType = refType
-        this.handlers = new Map([])
     }
-    getHandler(selector: string) {
-        return this.handlers.get(selector)
+    getHandler(selector: string): Handler | undefined {
+        if (selector === 'deref') return { tag: 'load', paramTypes: [this], returnType: this.refType }
+        if (selector === 'deref:') return { tag: 'store', paramTypes: [this, this.refType], returnType: TYPES.void }
+        const refHandler = this.refType.getHandler(selector)
+        if (refHandler?.tag === 'extract') {
+            return { tag: 'focus', index: refHandler.index, paramTypes: [this], returnType: new RefType(refHandler.returnType) }
+        }
+        return undefined
     }
     check(t: Type) {
         if (t instanceof RefType) return this.refType.check(t.refType)
@@ -160,7 +174,9 @@ export class TupleType implements Type {
         this.items = items;
     }
     getHandler(selector: string): Handler | undefined {
-        unreachable()
+        const index = parseField(selector) ?? todo('invalid field')
+        if (!this.items[index]) todo('invalid field')
+        return { tag: 'extract', index, paramTypes: [this], returnType: this.items[index] }
     }
     check(t: Type) {
         if (t instanceof TupleType && t.items.length === this.items.length) {

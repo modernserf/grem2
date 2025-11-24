@@ -26,7 +26,7 @@ type IRValueOf<T> = { type: Type } & (
 )
 
 type MapIR<T, U> = (pre: IRValueOf<T>, post: IRValueOf<U>, index: Id) => U
-``
+
 type IRValue = IRValueOf<Id>
 type IRStmt = { value: Id } & ({ tag: 'let' } | { tag: 'drop' } | { tag: 'push' })
 type IRBlock = IRStmt[];
@@ -67,9 +67,8 @@ export class IRGraphWriter extends IRGraph {
     param(type: Type) {
         return this.value({ tag: 'param', type })
     }
-    tuple(items: Id[], checkType?: Type) {
+    tuple(items: Id[]) {
         const type = new TupleType(items.map(x => this.values[x].type))
-        if (checkType) checkType.check(type);
         return this.value({ tag: 'tuple', items, type })
     }
     extract(target: Id, field: number) {
@@ -95,9 +94,8 @@ export class IRGraphWriter extends IRGraph {
     while(cond: Id, block: BlockId) {
         return this.value({ tag: 'while', cond, block, type: TYPES.void })
     }
-    load(ptr: Id, checkType?: Type) {
+    load(ptr: Id) {
         const type = RefType.unwrap(this.typeof(ptr))
-        if (checkType) checkType.check(type);
         return this.value({ tag: 'load', type, ptr })
     }
     store(ptr: Id, value: Id) {
@@ -115,9 +113,6 @@ export class IRGraphWriter extends IRGraph {
         if (node.tag !== 'phi') expected('phi', node.tag)
         node.type.check(this.typeof(value))
         return this.value({ tag: 'phiResolve', phi, block, value, type: TYPES.void })
-    }
-    phiPlaceholder(value: Id) {
-        return this.value({ tag: 'phiResolve', phi: -1, block: this.top().block, value, type: TYPES.void })
     }
     let(idx: number) {
         if (this.typeof(idx).sizeof() === 0) todo('void lets')
