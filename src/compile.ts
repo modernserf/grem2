@@ -1,5 +1,5 @@
 import type { Param, Expr, Stmt, Module } from "./ast.ts"
-import { todo, unknown } from "./error.ts";
+import { todo, unknown, unreachable } from "./error.ts";
 import { RefType, TupleType, TYPES } from "./type.ts";
 import type { Type, Handler } from "./type.ts";
 import { IRGraphWriter } from './ir.ts'
@@ -198,18 +198,21 @@ class HandlerCompiler {
                 t.type.check(e.type)
                 const changeKeys = new Set([...t.changes.keys(), ...e.changes.keys()])
                 const i = this.graph.if(c, t.block, e.block, e.type)
-                if (changeKeys.size) {
-                    this.graph.let(i);
-                    for (const k of changeKeys) {
-                        // TODO: memory vars
-                        const left = t.changes.get(k)?.next! ?? this.graph.identifier(k)
-                        const right = e.changes.get(k)?.next! ?? this.graph.identifier(k)
-                        const phi = this.graph.phi(this.graph.typeof(left))
-                        this.graph.let(phi);
-                        this.graph.blocks[t.block].push({ tag: 'drop', value: this.graph.phiResolve(phi, t.block, left) })
-                        this.graph.blocks[e.block].push({ tag: 'drop', value: this.graph.phiResolve(phi, e.block, right) })
-                        this.graph.update(k, phi);
-                    }
+                if (!changeKeys.size) return i
+                this.graph.let(i);
+                for (const k of changeKeys) {
+                    const prev = this.graph.getVar(k)
+                    if (prev.tag === 'memory') unreachable()
+                    const left = t.changes.get(k)?.next! ?? prev.index;
+                    const right = e.changes.get(k)?.next! ?? prev.index;
+                    const phi = this.graph.let(this.graph.phi(this.graph.typeof(left)))
+                    this.graph.blocks[t.block].push({
+                        tag: 'push', value: this.graph.phiResolve(phi, t.block, left)
+                    })
+                    this.graph.blocks[e.block].push({
+                        tag: 'push', value: this.graph.phiResolve(phi, e.block, right)
+                    })
+                    this.graph.update(k, phi);
                 }
                 return i
             }

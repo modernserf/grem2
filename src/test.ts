@@ -193,11 +193,33 @@ test('cond', () => {
             end
             b + c
 
+        on {mem} int:
+            let a := 1
+            let b := a{ref}
+
+            b{deref} := 10
+
+            if a > 2:
+                a := 3
+            end
+            a
+
+        on {mem inner} int:
+            let a := 1
+            if a < 10:
+                let b := a{ref}
+                a := 3
+                b{deref} := 4
+            end
+            a
     `)
 
+    mod.$state.print();
     assert.deepEqual(mod.cond(), 10, 'cond')
     assert.deepEqual(mod["phi:"](1), 11, 'phi if')
     assert.deepEqual(mod["phi:"](10), 7, 'phi else')
+    assert.deepEqual(mod.mem(), 3, "memory vars without phi")
+    assert.deepEqual(mod["mem inner"](), 4, "mem inner")
 })
 
 test.skip('while', () => {

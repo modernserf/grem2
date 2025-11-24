@@ -127,13 +127,16 @@ export class IRGraphWriter extends IRGraph {
         this.top().vars.set(name, { tag: 'local', index })
         return index
     }
-    update(name: string, next: Id): Id {
+    getVar(name: string): Var {
         const frame = this.getFrame(name) ?? err(`unknown var ${name}`)
-        const prev = frame.vars.get(name)!;
+        return frame.vars.get(name)!
+    }
+    update(name: string, next: Id): Id {
+        const prev = this.getVar(name)
         switch (prev.tag) {
             case 'local':
                 this.typeof(prev.index).check(this.typeof(next))
-                if (frame !== this.top()) this.top().changes.set(name, { prev: prev.index, next })
+                if (!this.top().vars.has(name)) this.top().changes.set(name, { prev: prev.index, next })
                 this.top().vars.set(name, { tag: 'local', index: next })
                 break
             case 'memory':
@@ -146,8 +149,7 @@ export class IRGraphWriter extends IRGraph {
         return next
     }
     identifier(name: string): number {
-        const frame = this.getFrame(name) ?? err(`unknown var ${name}`)
-        const val = frame.vars.get(name)!
+        const val = this.getVar(name)
         switch (val.tag) {
             case 'local':
                 return val.index
@@ -158,16 +160,16 @@ export class IRGraphWriter extends IRGraph {
         }
     }
     ref(name: string) {
-        const frame = this.getFrame(name) ?? err(`unknown var ${name}`)
-        const val = frame.vars.get(name)!
-        if (val.tag === 'memory') return val.pointer;
-
-        const ptr = this.alloca(this.typeof(val.index))
-        const store = this.store(ptr, val.index)
-        this.let(ptr);
-        this.push(store);
-        this.top().vars.set(name, { tag: 'memory', pointer: ptr })
-        return ptr
+        const val = this.getVar(name)
+        switch (val.tag) {
+            case 'memory':
+                return val.pointer;
+            case "local":
+                const pointer = this.let(this.alloca(this.typeof(val.index)))
+                this.push(this.store(pointer, val.index))
+                this.getFrame(name)!.vars.set(name, { tag: 'memory', pointer })
+                return pointer
+        }
     }
     private getFrame(name: string): ScopeFrame | null {
         for (let i = this.stack.length - 1; i >= 0; i--) {
