@@ -352,10 +352,9 @@ test('heap', () => {
             let a := (123, 456){new}
             a{1}{deref}
 
-        on {array: arr int{ref} at: idx int} int{ref}:  
-            arr {as: int}
-                {+: idx * 4}
-                {as: int{ref}}
+        on {array: arr int{ref} at: idx int} int{ref}: 
+            let base := int{cast: arr}
+            int{ref}{cast: base + (idx * 4)}
 
         on {array} int:
             let arr := (123, 456, 789){new}{as: int{ref}}

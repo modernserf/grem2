@@ -162,6 +162,15 @@ export class IRGraphWriter extends IRGraph {
         this.currentBlock().push({ tag: 'push', value: idx })
         return idx
     }
+    beginScope() {
+        const block = this.blocks.length;
+        this.blocks.push([])
+        this.stack.push({ block, vars: new Map(), changes: new Map() })
+    }
+    endScope(returnValue?: Id): ScopeFrame & { type: Type } {
+        const type = returnValue === undefined ? TYPES.void : this.values[returnValue].type
+        return { ...(this.stack.pop() ?? err('stack underflow')), type }
+    }
     define(name: string, index: Id): Id {
         this.top().vars.set(name, { tag: 'local', index })
         return index
@@ -169,6 +178,9 @@ export class IRGraphWriter extends IRGraph {
     getVar(name: string): Var {
         const frame = this.getFrame(name) ?? err(`unknown var ${name}`)
         return frame.vars.get(name)!
+    }
+    hasVar(name: string): boolean {
+        return !!this.getFrame(name)
     }
     update(name: string, next: Id): Id {
         const prev = this.getVar(name)
@@ -216,15 +228,6 @@ export class IRGraphWriter extends IRGraph {
             if (frame.vars.has(name)) return frame
         }
         return null
-    }
-    beginScope() {
-        const block = this.blocks.length;
-        this.blocks.push([])
-        this.stack.push({ block, vars: new Map(), changes: new Map() })
-    }
-    endScope(returnValue?: Id): ScopeFrame & { type: Type } {
-        const type = returnValue === undefined ? TYPES.void : this.values[returnValue].type
-        return { ...(this.stack.pop() ?? err('stack underflow')), type }
     }
     private top(): ScopeFrame {
         return this.stack.at(-1) ?? err('stack underflow')

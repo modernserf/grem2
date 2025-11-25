@@ -5,21 +5,29 @@ import type { Type, Handler } from "./type.ts";
 import { IRGraphWriter } from './ir.ts'
 
 type IModule = {
-    handlers: Map<string, Handler>
+    handlers: Map<string, Handler>,
+    types: Map<string, Type>,
 }
 
 export class ModuleCompiler {
     name: string;
+    modules = new Map<string, IModule>([
+        ['native', { handlers: new Map(), types: new Map() }],
+        ['memory', { handlers: new Map(), types: new Map() }],
+        ['test', { handlers: new Map(), types: new Map() }],
+    ]);
+    handlers: Map<string, Handler> = new Map();
+    types = new Map([
+        ['void', TYPES.void],
+        ['int', TYPES.int],
+        ['bool', TYPES.bool],
+        ['string', TYPES.string],
+        ['float', TYPES.float]
+    ])
     constructor(name: string) {
         this.name = name;
         this.modules.set(this.name, this);
     }
-    modules = new Map<string, IModule>([
-        ['native', { handlers: new Map() }],
-        ['memory', { handlers: new Map() }],
-        ['test', { handlers: new Map() }],
-    ]);
-    handlers: Map<string, Handler> = new Map();
     defineHandler(selector: string, paramTypes: Type[], returnType: Type) {
         this.handlers.set(selector, { tag: 'func', selector, paramTypes, returnType, module: this.name })
     }
@@ -49,8 +57,7 @@ export class ModuleCompiler {
     typeExpr(expr: Expr): Type {
         switch (expr.tag) {
             case 'identifier':
-                // TODO: lookup from module scope
-                return TYPES[expr.value] ?? unknown('type', expr.value)
+                return this.types.get(expr.value) ?? unknown('type', expr.value)
             case 'tuple':
                 return new TupleType(expr.items.map(t => this.typeExpr(t)))
             case 'call':
@@ -87,16 +94,19 @@ class HandlerCompiler {
     }
     callTarget(target: Expr): CallTarget {
         if (target.tag === 'identifier') {
-            if (TYPES[target.tag]) {
-                return { tag: 'type', type: TYPES[target.tag] }
+            if (this.graph.hasVar(target.value)) {
+                return { tag: 'identifier', name: target.value, expr: this.expr(target) }
             }
             const m = this.module.modules.get(target.value);
             if (m) return { tag: 'module', name: target.value, module: m }
-            return { tag: 'identifier', name: target.value, expr: this.expr(target) }
         }
+        try {
+            const type = this.module.typeExpr(target)
+            if (type) return { tag: 'type', type }
+        } catch (e) { }
         return { tag: 'expr', expr: this.expr(target) }
     }
-    callHandler(target: CallTarget, selector: string): CallHandler {
+    callHandler(target: CallTarget, selector: string, args: Id[]): CallHandler {
         switch (target.tag) {
             case "module":
                 return target.module.handlers.get(selector) ?? unknown('handler', selector)
@@ -111,7 +121,19 @@ class HandlerCompiler {
             case "expr":
                 return this.graph.typeof(target.expr).getHandler(selector) ?? unknown('handler', selector)
             case "type":
-                todo('type fns')
+                switch (selector) {
+                    case 'cast:': {
+                        const et = this.graph.typeof(args[0]);
+                        if (et.sizeof() !== target.type.sizeof()) todo('size mismatch')
+                        // a no-op function that just changes the type
+                        return {
+                            tag: 'primitive', selector: `${target.type.name()} cast:`, bytes: [],
+                            paramTypes: [et], returnType: target.type,
+                        }
+                    }
+                    default:
+                        unknown('type handler', selector)
+                }
         }
     }
     expr(node: Expr): number {
@@ -138,21 +160,13 @@ class HandlerCompiler {
                     this.graph.push(this.graph.store(ptr, target));
                     return ptr
                 }
-                if (node.selector === 'as:') {
-                    const e = this.expr(node.target);
-                    const et = this.graph.typeof(e);
-                    const t = this.module.typeExpr(node.args[0])
-                    if (et.sizeof() !== t.sizeof()) todo('size mismatch')
-                    // a no-op function that just changes the type
-                    return this.graph.op(`as ${t.name()}`, [e], t, [])
-                }
 
                 const target = this.callTarget(node.target)
-                const handler = this.callHandler(target, node.selector)
                 const args = node.args.map((n) => this.expr(n));
                 if (target.tag === 'expr' || target.tag === 'identifier') {
                     args.unshift(target.expr)
                 }
+                const handler = this.callHandler(target, node.selector, args)
                 for (const [i, paramType] of handler.paramTypes.entries()) {
                     paramType.check(this.graph.typeof(args[i]))
                 }
