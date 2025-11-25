@@ -1,4 +1,4 @@
-import { err, expected, todo, unknown } from "./error.ts"
+import { err, expected, todo, unknown, unreachable } from "./error.ts"
 import { RefType, TupleType, TYPES } from "./type.ts"
 import type { Type } from "./type.ts"
 import { valtype, } from "./wasm.ts"
@@ -36,8 +36,8 @@ type VarChange = { prev: Id, next: Id }
 type ScopeFrame = { block: BlockId, vars: Map<string, Var>, changes: Map<string, VarChange> }
 
 export class IRGraph {
-    values: IRValue[] = [];
-    blocks: IRBlock[] = [];
+    protected values: IRValue[] = [];
+    protected blocks: IRBlock[] = [];
     typeof(id: Id): Type {
         return this.values[id].type
     }
@@ -51,10 +51,7 @@ export class IRGraphWriter extends IRGraph {
         return idx
     }
     toReader() {
-        const reader = new IRGraphReader;
-        reader.values = this.values;
-        reader.blocks = this.blocks;
-        return reader;
+        return new IRGraphReader(this.values, this.blocks);
     }
     const(value: number, type: Type) {
         return this.value({ tag: 'const', value, type })
@@ -88,11 +85,49 @@ export class IRGraphWriter extends IRGraph {
     do(block: BlockId, type: Type) {
         return this.value({ tag: 'do', block, type })
     }
+    // TODO: combine these
     if(cond: Id, then: BlockId, else_: BlockId, type: Type) {
         return this.value({ tag: 'if', cond, then, else: else_, type })
     }
+    endIf(t: ScopeFrame, e: ScopeFrame) {
+        const changeKeys = new Set([...t.changes.keys(), ...e.changes.keys()])
+        for (const k of changeKeys) {
+            const prev = this.getVar(k)
+            if (prev.tag === 'memory') unreachable()
+            const left = t.changes.get(k)?.next! ?? prev.index;
+            const right = e.changes.get(k)?.next! ?? prev.index;
+            const phi = this.phi(this.typeof(left))
+            this.blocks[t.block].push({
+                tag: 'push', value: this.phiResolve(phi, t.block, left)
+            })
+            this.blocks[e.block].push({
+                tag: 'push', value: this.phiResolve(phi, e.block, right)
+            })
+            this.update(k, phi);
+        }
+    }
     while(cond: Id, block: BlockId) {
         return this.value({ tag: 'while', cond, block, type: TYPES.void })
+    }
+    prepareWhile(body1: ScopeFrame) {
+        const phis = new Map()
+        for (const [key, _] of body1.changes) {
+            const prev = this.getVar(key)
+            if (prev.tag === 'memory') unreachable()
+            const phi = this.phi(this.typeof(prev.index))
+            phis.set(key, phi)
+            this.push(this.phiResolve(phi, this.top().block, prev.index))
+            this.update(key, phi)
+        }
+        return phis;
+    }
+    endWhile(phis: Map<string, Id>, body2: ScopeFrame) {
+        // add changes to loop block
+        for (const [key, v] of body2.changes) {
+            this.blocks[body2.block].push({
+                tag: 'push', value: this.phiResolve(phis.get(key)!, this.top().block, v.next)
+            })
+        }
     }
     load(ptr: Id) {
         const type = RefType.unwrap(this.typeof(ptr))
@@ -191,7 +226,7 @@ export class IRGraphWriter extends IRGraph {
         const type = returnValue === undefined ? TYPES.void : this.values[returnValue].type
         return { ...(this.stack.pop() ?? err('stack underflow')), type }
     }
-    top(): ScopeFrame {
+    private top(): ScopeFrame {
         return this.stack.at(-1) ?? err('stack underflow')
     }
     private currentBlock(): IRBlock {
@@ -200,6 +235,14 @@ export class IRGraphWriter extends IRGraph {
 }
 
 export class IRGraphReader extends IRGraph {
+    constructor(values: IRValue[], blocks: IRBlock[]) {
+        super();
+        this.values = values;
+        this.blocks = blocks;
+    }
+    getBlock(blockId: BlockId) {
+        return this.blocks[blockId]
+    }
     mapIR<T>(idx: Id, fn: MapIR<Id, T>): T {
         const node = this.values[idx]
         switch (node.tag) {

@@ -296,8 +296,7 @@ class Asm {
         })
     }
     wasmBlock(idx: BlockId): LogBytes {
-        const block = this._graph.blocks[idx]
-        if (block.length === 0) return []
+        const block = this._graph.getBlock(idx)
         const out = []
         for (const { tag, value } of block) {
             const nodeType = this._graph.typeof(value)

@@ -187,23 +187,8 @@ class HandlerCompiler {
                 const t = this.block(node.conds[0].then)
                 const e = this.block(node.else)
                 t.type.check(e.type)
-                const changeKeys = new Set([...t.changes.keys(), ...e.changes.keys()])
                 const i = this.graph.if(c, t.block, e.block, e.type)
-                if (!changeKeys.size) return i
-                for (const k of changeKeys) {
-                    const prev = this.graph.getVar(k)
-                    if (prev.tag === 'memory') unreachable()
-                    const left = t.changes.get(k)?.next! ?? prev.index;
-                    const right = e.changes.get(k)?.next! ?? prev.index;
-                    const phi = this.graph.phi(this.graph.typeof(left))
-                    this.graph.blocks[t.block].push({
-                        tag: 'push', value: this.graph.phiResolve(phi, t.block, left)
-                    })
-                    this.graph.blocks[e.block].push({
-                        tag: 'push', value: this.graph.phiResolve(phi, e.block, right)
-                    })
-                    this.graph.update(k, phi);
-                }
+                this.graph.endIf(t, e)
                 return i
             }
         }
@@ -255,24 +240,11 @@ class HandlerCompiler {
                 // do a first pass of the loop block
                 const body1 = this.block(node.body)
                 // add changes to parent block
-                const phis = new Map()
-                for (const [key, _] of body1.changes) {
-                    const prev = this.graph.getVar(key)
-                    if (prev.tag === 'memory') unreachable()
-                    const phi = this.graph.phi(this.graph.typeof(prev.index))
-                    phis.set(key, phi)
-                    this.graph.push(this.graph.phiResolve(phi, this.graph.top().block, prev.index))
-                    this.graph.update(key, phi)
-                }
+                const phis = this.graph.prepareWhile(body1)
                 // do a second pass of loop block, which will now reference changed vars
                 const body2 = this.block(node.body)
                 // add changes to loop block
-                for (const [key, v] of body2.changes) {
-                    const phi = phis.get(key)
-                    this.graph.blocks[body2.block].push({
-                        tag: 'push', value: this.graph.phiResolve(phi, this.graph.top().block, v.next)
-                    })
-                }
+                this.graph.endWhile(phis, body2)
                 const cond = this.expr(node.cond)
                 return this.graph.push(this.graph.while(cond, body2.block))
             }
