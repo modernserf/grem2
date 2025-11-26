@@ -131,6 +131,8 @@ class HandlerCompiler {
                             paramTypes: [et], returnType: target.type,
                         }
                     }
+                    case 'ref':
+                        todo('ref')
                     default:
                         unknown('type handler', selector)
                 }
@@ -201,9 +203,7 @@ class HandlerCompiler {
                 const t = this.block(node.conds[0].then)
                 const e = this.block(node.else)
                 t.type.check(e.type)
-                const i = this.graph.if(c, t.block, e.block, e.type)
-                this.graph.endIf(t, e)
-                return i
+                return this.graph.if(c, t, e, e.type)
             }
         }
     }
@@ -251,18 +251,11 @@ class HandlerCompiler {
                     return this.graph.let(this.graph.update(this.binding(node.target), this.expr(node.expr)));
                 }
             case 'while': {
-                // do a first pass of the loop block
-                const body1 = this.block(node.body)
-                // add changes to parent block
-                const phis = this.graph.prepareWhile(body1)
-                // do a second pass of loop block, which will now reference changed vars
-                const body2 = this.block(node.body)
-                // add changes to loop block
-                this.graph.endWhile(phis, body2)
-                const cond = this.expr(node.cond)
-                return this.graph.push(this.graph.while(cond, body2.block))
+                const v = this.graph.beforeWhile()
+                const cond = this.block([{ tag: 'expr', expr: node.cond }])
+                const body = this.block(node.body)
+                return this.graph.push(this.graph.while(v, cond, body))
             }
-
         }
     }
 }

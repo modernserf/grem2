@@ -4,7 +4,7 @@ import { blocktype, instr, waferStringToJS, type Bytes, func, memarg, i32 } from
 import { unknown, expected } from "./error.ts";
 import { RefType, TupleType, TYPES, type Type } from "./type.ts";
 import { ModuleAsm } from "./asm.ts";
-import { ModuleCompiler } from "./compile.ts";
+import { ModuleCompiler } from "./sema.ts";
 
 export function compile(src: string | ASTModule): Record<string, any> {
     const $state = {} as any

@@ -20,7 +20,8 @@ type IRValueOf<T> = { type: Type } & (
     | { tag: 'focus', ptr: T, field: number }
     | { tag: 'do', block: BlockId }
     | { tag: 'if', cond: T, then: BlockId, else: BlockId }
-    | { tag: 'while', cond: T, block: BlockId }
+    // | { tag: 'while', cond: T, block: BlockId }
+    | { tag: 'while', cond: BlockId, body: BlockId }
     | { tag: 'phi' }
     | { tag: 'phiResolve', phi: T, value: T, block: BlockId }
 )
@@ -40,6 +41,36 @@ export class IRGraph {
     protected blocks: IRBlock[] = [];
     typeof(id: Id): Type {
         return this.values[id].type
+    }
+    mapIR<T>(idx: Id, fn: MapIR<Id, T>): T {
+        const node = this.values[idx]
+        switch (node.tag) {
+            case "const":
+            case "string":
+            case "alloca":
+            case "param":
+            case "do":
+            case "phi":
+            case "while":
+                return fn(node, node, idx)
+            case "tuple":
+                return fn(node, { ...node, items: node.items.map(idx => this.mapIR(idx, fn)) }, idx)
+            case "extract":
+                return fn(node, { ...node, target: this.mapIR(node.target, fn) }, idx)
+            case "call":
+            case "op":
+                return fn(node, { ...node, args: node.args.map(idx => this.mapIR(idx, fn)) }, idx)
+            case "load":
+                return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn) }, idx)
+            case "store":
+                return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn), value: this.mapIR(node.value, fn) }, idx)
+            case 'focus':
+                return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn) }, idx)
+            case "if":
+                return fn(node, { ...node, cond: this.mapIR(node.cond, fn) }, idx)
+            case 'phiResolve':
+                return fn(node, { ...node, phi: this.mapIR(node.phi, fn), value: this.mapIR(node.value, fn) }, idx)
+        }
     }
 }
 
@@ -85,11 +116,8 @@ export class IRGraphWriter extends IRGraph {
     do(block: BlockId, type: Type) {
         return this.value({ tag: 'do', block, type })
     }
-    // TODO: combine these
-    if(cond: Id, then: BlockId, else_: BlockId, type: Type) {
-        return this.value({ tag: 'if', cond, then, else: else_, type })
-    }
-    endIf(t: ScopeFrame, e: ScopeFrame) {
+    if(cond: Id, t: ScopeFrame, e: ScopeFrame, type: Type) {
+        const i = this.value({ tag: 'if', cond, then: t.block, else: e.block, type })
         const changeKeys = new Set([...t.changes.keys(), ...e.changes.keys()])
         for (const k of changeKeys) {
             const prev = this.getVar(k)
@@ -105,9 +133,60 @@ export class IRGraphWriter extends IRGraph {
             })
             this.update(k, phi);
         }
+        return i
     }
-    while(cond: Id, block: BlockId) {
-        return this.value({ tag: 'while', cond, block, type: TYPES.void })
+    beforeWhile() {
+        return this.values.length;
+    }
+    while(firstValue: Id, cond: ScopeFrame, body: ScopeFrame) {
+        if (cond.changes.size > 0) todo('cond changes')
+        for (const [key, v] of body.changes) {
+            const prev = this.getVar(key)
+            if (prev.tag === 'memory') unreachable()
+            const phi = this.phi(this.typeof(prev.index))
+            this.update(key, phi)
+
+            for (let i = firstValue; i < this.values.length; i++) {
+                this.values[i] = this.updateReference(i, prev.index, phi)
+            }
+
+            this.push(this.phiResolve(phi, this.top().block, prev.index))
+            this.blocks[body.block].push({
+                tag: 'push', value: this.phiResolve(phi, body.block, v.next)
+            })
+        }
+        return this.value({ tag: 'while', cond: cond.block, body: body.block, type: TYPES.void })
+    }
+    private updateReference(idx: Id, from: Id, to: Id) {
+        const node = this.values[idx]
+        const change = (value: Id) => value === from ? to : value;
+        switch (node.tag) {
+            case "const":
+            case "string":
+            case "alloca":
+            case "param":
+            case "do":
+            case "phi":
+            case "while":
+                return node
+            case "tuple":
+                return { ...node, items: node.items.map(change) }
+            case "extract":
+                return { ...node, target: change(node.target) }
+            case "call":
+            case "op":
+                return { ...node, args: node.args.map(change) }
+            case "load":
+                return { ...node, ptr: change(node.ptr) }
+            case "store":
+                return { ...node, ptr: change(node.ptr), value: change(node.value) }
+            case 'focus':
+                return { ...node, ptr: change(node.ptr) }
+            case "if":
+                return { ...node, cond: change(node.cond) }
+            case 'phiResolve':
+                return { ...node, phi: change(node.phi), value: change(node.value) }
+        }
     }
     prepareWhile(body1: ScopeFrame) {
         const phis = new Map()
@@ -246,36 +325,7 @@ export class IRGraphReader extends IRGraph {
     getBlock(blockId: BlockId) {
         return this.blocks[blockId]
     }
-    mapIR<T>(idx: Id, fn: MapIR<Id, T>): T {
-        const node = this.values[idx]
-        switch (node.tag) {
-            case "const":
-            case "string":
-            case "alloca":
-            case "param":
-            case "do":
-            case "phi":
-                return fn(node, node, idx)
-            case "tuple":
-                return fn(node, { ...node, items: node.items.map(idx => this.mapIR(idx, fn)) }, idx)
-            case "extract":
-                return fn(node, { ...node, target: this.mapIR(node.target, fn) }, idx)
-            case "call":
-            case "op":
-                return fn(node, { ...node, args: node.args.map(idx => this.mapIR(idx, fn)) }, idx)
-            case "load":
-                return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn) }, idx)
-            case "store":
-                return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn), value: this.mapIR(node.value, fn) }, idx)
-            case 'focus':
-                return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn) }, idx)
-            case "if":
-            case "while":
-                return fn(node, { ...node, cond: this.mapIR(node.cond, fn) }, idx)
-            case 'phiResolve':
-                return fn(node, { ...node, phi: this.mapIR(node.phi, fn), value: this.mapIR(node.value, fn) }, idx)
-        }
-    }
+
     allocateLocals(): { locals: Map<Id, number[]>, localCounts: Map<number, number> } {
         // locals are numbered -- first params, then locals grouped by valtype.
         const nextIdx = { params: 0, i32: 0, f64: 0 };

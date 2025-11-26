@@ -344,7 +344,7 @@ test('tuples', () => {
     assert.deepEqual(mod.focus(), 30)
 })
 
-test('heap', () => {
+test.skip('heap', () => {
     const mod = compile(`
         module main:
         

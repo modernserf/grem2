@@ -283,8 +283,9 @@ class Asm {
                 case "while":
                     return [
                         `while`, instr.loop, blocktype.empty,
-                        ...node.cond, instr.if, blocktype.empty, `{\n`,
-                        ...this.wasmBlock(node.block),
+                        ...this.wasmBlock(node.cond),
+                        instr.if, blocktype.empty, `{\n`,
+                        ...this.wasmBlock(node.body),
                         `}`, instr.br, ...labelidx(1),
                         instr.end, instr.end,
                     ]
