@@ -13,7 +13,7 @@ type Token = TokenInfo & (
 )
 type TokenOf<T extends Token["tag"]> = Token & { tag: T }
 
-const keywords = new Set(["let", "module", "else", "if", "end", "on", "true", "false", "do", "while"])
+const keywords = new Set(["func", "let", "module", "else", "if", "end", "on", "true", "false", "do", "while"])
 
 export class Lexer {
     indents: number[] = [0];
@@ -183,6 +183,11 @@ export class Parser {
         this.kwExn('end');
         return { tag: 'do', block }
     }
+    funcRefExpr(): Expr | null {
+        if (!this.kw('func')) return null;
+        const selector = this.tok('string') ?? this.expected('string')!
+        return { tag: 'funcRef', selector: selector.value }
+    }
     baseExpr(): Expr | null {
         return this.identifierExpr()
             ?? this.intExpr()
@@ -192,6 +197,7 @@ export class Parser {
             ?? this.parenExpr()
             ?? this.ifExpr()
             ?? this.doExpr()
+            ?? this.funcRefExpr()
             ?? null
     }
     selectorPart(): string {

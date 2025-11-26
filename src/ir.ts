@@ -1,5 +1,5 @@
 import { err, expected, todo, unknown, unreachable } from "./error.ts"
-import { RefType, TupleType, TYPES } from "./type.ts"
+import { FuncRefType, RefType, TupleType, TYPES } from "./type.ts"
 import type { Type } from "./type.ts"
 import { valtype, } from "./wasm.ts"
 
@@ -14,6 +14,8 @@ type IRValueOf<T> = { type: Type } & (
     | { tag: 'extract', target: T, field: number }
     | { tag: 'call', module: string, selector: string, args: T[] }
     | { tag: 'op', selector?: string, args: T[], instr: Bytes }
+    | { tag: 'funcRef', module: string, selector: string }
+    | { tag: 'callRef', target: T, args: T[], paramTypes: Type[] }
     | { tag: 'alloca', valueType: Type }
     | { tag: 'load', ptr: T }
     | { tag: 'store', ptr: T, value: T }
@@ -51,6 +53,7 @@ export class IRGraph {
             case "do":
             case "phi":
             case "while":
+            case "funcRef":
                 return fn(node, node, idx)
             case "tuple":
                 return fn(node, { ...node, items: node.items.map(idx => this.mapIR(idx, fn)) }, idx)
@@ -59,6 +62,10 @@ export class IRGraph {
             case "call":
             case "op":
                 return fn(node, { ...node, args: node.args.map(idx => this.mapIR(idx, fn)) }, idx)
+            case "callRef":
+                return fn(node, {
+                    ...node, target: this.mapIR(node.target, fn), args: node.args.map(idx => this.mapIR(idx, fn))
+                }, idx)
             case "load":
                 return fn(node, { ...node, ptr: this.mapIR(node.ptr, fn) }, idx)
             case "store":
@@ -108,6 +115,12 @@ export class IRGraphWriter extends IRGraph {
     }
     call(module: string, selector: string, args: Id[], type: Type) {
         return this.value({ tag: 'call', module, selector, args, type })
+    }
+    funcRef(module: string, selector: string, paramTypes: Type[], returnType: Type) {
+        return this.value({ tag: 'funcRef', module, selector, type: new FuncRefType(paramTypes, returnType) })
+    }
+    callRef([target, ...args]: Id[], paramTypes: Type[], returnType: Type) {
+        return this.value({ tag: 'callRef', target, args, paramTypes, type: returnType })
     }
     op(selector: string, args: Id[], type: Type, instr: Bytes) {
         return this.value({ tag: 'op', selector, args, type, instr })
@@ -167,6 +180,7 @@ export class IRGraphWriter extends IRGraph {
             case "do":
             case "phi":
             case "while":
+            case "funcRef":
                 return node
             case "tuple":
                 return { ...node, items: node.items.map(change) }
@@ -175,6 +189,8 @@ export class IRGraphWriter extends IRGraph {
             case "call":
             case "op":
                 return { ...node, args: node.args.map(change) }
+            case 'callRef':
+                return { ...node, target: change(node.target), args: node.args.map(change) }
             case "load":
                 return { ...node, ptr: change(node.ptr) }
             case "store":

@@ -18,5 +18,6 @@ export type Expr =
     | { tag: 'if', conds: { cond: Expr, then: Stmt[] }[], else: Stmt[] }
     | { tag: 'do', block: Stmt[] }
     | { tag: 'tuple', items: Expr[] }
+    | { tag: 'funcRef', selector: string }
 export type Module =
     | { tag: 'module', name: Expr, body: Decl[] }

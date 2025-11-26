@@ -7,6 +7,13 @@ import {
     mem, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec,
     blocktype,
     labelidx,
+    tableidx,
+    tablesec,
+    table,
+    tabletype,
+    elemtype,
+    elemsec,
+    elem,
 } from "./wasm.ts"
 import type { IRGraphReader } from "./ir.ts";
 
@@ -25,7 +32,8 @@ type ModuleExport = { name: string } & (
     | { tag: 'memory', memidx: number }
 )
 type Import = { module: string, selector: string, paramTypes: Type[], returnType: Type, fn: any }
-
+type TableItem =
+    | { tag: 'funcref', funcidx: number }
 export type BuiltInFunc = {
     module: string, selector: string,
     paramTypes: Type[], returnType: Type,
@@ -40,6 +48,7 @@ export class ModuleAsm {
         { tag: 'global', name: '$sp', globalidx: 0 },
         { tag: 'memory', name: '$memory', memidx: 0 },
     ];
+    table: TableItem[] = []
     globals = {
         sp: {
             index: 0, valtype: valtype.i32, init: () => [
@@ -101,12 +110,7 @@ export class ModuleAsm {
         return logBytes
     }
     funcidx(module: string, selector: string): Bytes {
-        try {
-            return funcidx(this.funcidxs.get(module)!.get(selector)!)
-        } catch (e) {
-            console.log({ module, selector }, this.funcidxs)
-            throw e
-        }
+        return funcidx(this.funcidxs.get(module)!.get(selector)!)
     }
     compile(): Bytes {
         return module([
@@ -123,6 +127,9 @@ export class ModuleAsm {
             ),
             funcsec(
                 this.funcs.map(f => typeidx(f.typeidx)),
+            ),
+            tablesec(
+                [table(tabletype(elemtype.funcref, limits.min(64)))]
             ),
             memsec([mem(memtype(limits.min(1)))]),
             globalsec(
@@ -141,6 +148,10 @@ export class ModuleAsm {
                             return export_(e.name, exportdesc.mem(e.memidx))
                     }
                 })
+            ),
+            elemsec(
+                this.table.map((e, i) =>
+                    elem(tableidx(0), [instr.i32.const, ...i32(i), instr.end], [funcidx(e.funcidx)]))
             ),
             codesec(
                 this.codes.map(bytes => code(bytes))
@@ -215,6 +226,16 @@ class Asm {
         out.push(instr.drop)
         return out;
     }
+    funcIndirect(module: string, selector: string): Bytes {
+        const t = this._module.table.length
+        this._module.table.push({ tag: 'funcref', funcidx: this._module.funcidxs.get(module)!.get(selector)! })
+        return [instr.i32.const, ...i32(t)]
+    }
+    callIndirect(paramTypes: Type[], returnType: Type): Bytes {
+        const t = this._module.types.length;
+        this._module.types.push({ tag: 'func', paramTypes, returnType })
+        return [instr.call_indirect, ...typeidx(t), ...tableidx(0)]
+    }
     offset(index: Id): LogBytes {
         return i32(this._offsets.get(index)!)
     }
@@ -259,6 +280,13 @@ class Asm {
                 return [
                     `call ${node.selector} (`, ...this.nodeArray(node.args), `)`,
                     instr.call, ...this._module.funcidx(node.module, node.selector)
+                ]
+            case 'funcRef':
+                return [`ref ${node.selector}`, ...this.funcIndirect(node.module, node.selector)]
+            case 'callRef':
+                return [
+                    `call ${node.target} (`, ...this.nodeArray(node.args), `)`,
+                    ...this.node(node.target), ...this.callIndirect(node.paramTypes, node.type),
                 ]
             case "load":
                 return [`load`, ...this.node(node.ptr), ...this.load(idx)]

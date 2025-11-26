@@ -366,3 +366,19 @@ test.skip('heap', () => {
     assert.deepEqual(mod.heap(), 456)
     assert.deepEqual(mod.array(), 789)
 })
+
+test('func ref', () => {
+    const mod = compile(`
+        module main:
+        
+        on {foo} int:
+            123
+
+        on {main} int:
+            let a := func "foo"
+            a{call} 
+    `)
+    mod.$state.print();
+    assert.deepEqual(mod.foo(), 123)
+    assert.deepEqual(mod.main(), 123)
+})

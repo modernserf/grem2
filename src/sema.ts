@@ -152,6 +152,10 @@ class HandlerCompiler {
                 return this.graph.identifier(node.value)
             case 'tuple':
                 return this.graph.tuple(node.items.map((item) => this.expr(item)))
+            case 'funcRef': {
+                const h = this.module.handlers.get(node.selector) ?? unknown('handler', node.selector);
+                return this.graph.funcRef(this.module.name, node.selector, h.paramTypes, h.returnType)
+            }
             case 'call': {
                 if (node.selector === 'new') {
                     const target = this.expr(node.target);
@@ -187,6 +191,8 @@ class HandlerCompiler {
                         return this.graph.extract(args[0], handler.index)
                     case 'focus':
                         return this.graph.focus(args[0], handler.index)
+                    case "funcRef":
+                        return this.graph.callRef(args, handler.paramTypes, handler.returnType)
                 }
             }
             case 'do': {

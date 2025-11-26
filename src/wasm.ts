@@ -134,6 +134,26 @@ export function funcsec(typeidxs: Bytes[]): Bytes {
     return section(SECTION_ID_FUNCTION, vec(typeidxs))
 }
 
+export const SECTION_ID_TABLE = 4;
+
+export const elemtype = { funcref: 0x70 };
+
+// et:elemtype  lim:limits
+export function tabletype(et: number, lim: Bytes): Bytes {
+    return [et, ...lim];
+}
+
+// tt:tabletype
+export function table(tt: Bytes): Bytes {
+    return tt;
+}
+
+export function tablesec(tables: Bytes[]): Bytes {
+    return section(SECTION_ID_TABLE, vec(tables));
+}
+
+export const tableidx = u32;
+
 export const SECTION_ID_MEMORY = 5;
 
 export function memsec(mems: Bytes[]): Bytes {
@@ -210,12 +230,26 @@ export const exportdesc = {
     func(idx: number): Bytes {
         return [0x00, ...funcidx(idx)]
     },
+    table(idx: number): Bytes {
+        return [0x01, ...tableidx(idx)]
+    },
     mem(idx: number): Bytes {
         return [0x02, ...memidx(idx)]
     },
     global(idx: number): Bytes {
         return [0x03, ...globalidx(idx)]
     }
+}
+
+export const SECTION_ID_ELEMENT = 9;
+
+// x:tableidx  e:expr  y∗:vec(funcidx)
+export function elem(x: Bytes, e: Bytes, ys: Bytes[]): Bytes {
+    return [...x, ...e, ...vec(ys)];
+}
+
+export function elemsec(segs: Bytes[]): Bytes {
+    return section(SECTION_ID_ELEMENT, vec(segs));
 }
 
 export const SECTION_ID_CODE = 10
@@ -282,7 +316,7 @@ export const labelidx = u32;
 export const instr = {
     unreachable: 0x00, block: 0x02, loop: 0x03, if: 0x04, else: 0x05,
     end: 0x0b, br: 0x0c, br_if: 0x0d,
-    call: 0x10,
+    call: 0x10, call_indirect: 0x11,
     drop: 0x1a,
     global: { get: 0x23, set: 0x24 },
     memory: { size: 0x3f, grow: 0x40 },

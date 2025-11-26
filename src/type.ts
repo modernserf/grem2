@@ -1,4 +1,4 @@
-import { todo, expected, unreachable } from "./error.ts";
+import { todo, expected, unreachable, unknown } from "./error.ts";
 import { instr, valtype, i32, f64, blocktype } from "./wasm.ts"
 import type { Bytes } from './wasm.ts';
 
@@ -14,6 +14,7 @@ export type Handler = { paramTypes: Type[], returnType: Type } & (
     | { tag: 'store' }
     | { tag: 'extract', index: number }
     | { tag: 'focus', index: number }
+    | { tag: 'funcRef' }
 )
 
 export interface Type {
@@ -216,5 +217,43 @@ export class TupleType implements Type {
             offset += field.sizeof()
         }
         unreachable()
+    }
+}
+
+export class FuncRefType implements Type {
+    paramTypes: Type[];
+    returnType: Type;
+    constructor(paramTypes: Type[], returnType: Type) {
+        this.paramTypes = paramTypes;
+        this.returnType = returnType
+    }
+    getHandler(selector: string): Handler | undefined {
+        // TODO: handle multiple args
+        if (selector !== 'call') return
+        return { tag: 'funcRef', paramTypes: this.paramTypes, returnType: this.returnType }
+    }
+    check(other: Type): void {
+        if (other !== this) expectedType(this, other)
+    }
+    valtype(): number[] {
+        return [valtype.i32]
+    }
+    name(): string {
+        return "funcref"
+    }
+    instr(): Record<string, number> {
+        return instr.i32
+    }
+    sizeof(): number {
+        return 4
+    }
+    bytes(value: number) {
+        return i32(value)
+    }
+    words() {
+        return [this]
+    }
+    blocktype(): number {
+        todo()
     }
 }
