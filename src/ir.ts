@@ -20,7 +20,6 @@ type IRValueOf<T> = { type: Type } & (
     | { tag: 'focus', ptr: T, field: number }
     | { tag: 'do', block: BlockId }
     | { tag: 'if', cond: T, then: BlockId, else: BlockId }
-    // | { tag: 'while', cond: T, block: BlockId }
     | { tag: 'while', cond: BlockId, body: BlockId }
     | { tag: 'phi' }
     | { tag: 'phiResolve', phi: T, value: T, block: BlockId }
@@ -321,6 +320,9 @@ export class IRGraphReader extends IRGraph {
         super();
         this.values = values;
         this.blocks = blocks;
+    }
+    getValue(idx: Id) {
+        return this.values[idx]
     }
     getBlock(blockId: BlockId) {
         return this.blocks[blockId]

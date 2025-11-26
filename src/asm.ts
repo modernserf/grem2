@@ -96,7 +96,7 @@ export class ModuleAsm {
         const { locals, localCounts } = graph.allocateLocals();
         const { offsets, stackOffset } = graph.allocateStackMemory();
         const ctx = new Asm(this, graph, locals, offsets)
-        const { bytes, logBytes } = ctx.wasmFunc(localCounts, stackOffset)
+        const { bytes, logBytes } = ctx.func(localCounts, stackOffset)
         this.codes.push(bytes);
         return logBytes
     }
@@ -223,85 +223,84 @@ class Asm {
         this.visited.add(index)
         return true
     }
-    wasmNode(idx: Id): LogBytes {
-        return this._graph.mapIR(idx, (before, node, idx): LogBytes => {
-            if (this.visited.has(idx)) return [`%${idx}`, ...this.get(idx)];
-
-            switch (node.tag) {
-                case "tuple":
-                    return [`(`, ...node.items.flat(), `)`]
-                case "param":
-                case "phi":
-                    return [`%${idx}`, ...this.get(idx)];
-                case "const":
-                    return [
-                        `${node.value}`,
-                        node.type.instr().const, ...node.type.bytes(node.value)
-                    ]
-                case "string":
-                    return [
-                        `"${node.value}"`,
-                        instr.i32.const, ...i32(this._module.internString(node.value)),
-                    ]
-                case "alloca":
-                    return [
-                        `alloca ${node.valueType.name()}`,
-                        ...this.sp(), refInstr.const, ...this.offset(idx), refInstr.add,
-                    ]
-                case 'op':
-                    return [
-                        `${node.selector} (`, ...node.args.flat(), `)`,
-                        ...node.instr,
-                    ]
-                case "call":
-                    return [
-                        `call ${node.selector} (`, ...node.args.flat(), `)`,
-                        instr.call, ...this._module.funcidx(node.module, node.selector)
-                    ]
-                case "load":
-                    return [`load`, ...node.ptr, ...this.load(idx)]
-                case "store":
-                    return [`store`, ...node.value, '->', ...node.ptr, ...this.store((before as any).value)]
-                case 'focus': {
-                    const t = RefType.unwrap(this._graph.typeof((before as any).ptr)) as TupleType
-                    return [`focus`, ...node.ptr, `[${node.field}]`,
-                        instr.i32.const, ...i32(t.offsetAt(node.field)), instr.i32.add]
-                }
-                case "do":
-                    return [`{`, ...this.wasmBlock(node.block), `}`]
-                case "extract":
-                    return [
-                        `extract`, ...node.target, `[${node.field}]`,
-                        ...this.extract((before as any).target, idx, node.field),
-                    ]
-                case "if":
-                    return [
-                        `if`, ...node.cond, instr.if, node.type.blocktype(), `{\n`,
-                        ...this.wasmBlock(node.then), `} else {\n`, instr.else,
-                        ...this.wasmBlock(node.else), `}`, instr.end,
-                    ]
-                case "while":
-                    return [
-                        `while`, instr.loop, blocktype.empty,
-                        ...this.wasmBlock(node.cond),
-                        instr.if, blocktype.empty, `{\n`,
-                        ...this.wasmBlock(node.body),
-                        `}`, instr.br, ...labelidx(1),
-                        instr.end, instr.end,
-                    ]
-                case "phiResolve": {
-                    const phi = (before as any).phi
-                    return [`ϕ %${phi} =`, ...node.value, ...this.set(phi)]
-                }
-            }
-        })
+    nodeArray(idxs: Id[]): LogBytes {
+        return idxs.flatMap(idx => this.node(idx))
     }
-    wasmBlock(idx: BlockId): LogBytes {
+    node(idx: Id): LogBytes {
+        const node = this._graph.getValue(idx);
+        if (this.visited.has(idx)) return [`%${idx}`, ...this.get(idx)];
+        switch (node.tag) {
+            case "tuple":
+                return [`(`, ...this.nodeArray(node.items), `)`]
+            case "param":
+            case "phi":
+                return [`%${idx}`, ...this.get(idx)];
+            case "const":
+                return [
+                    `${node.value}`,
+                    node.type.instr().const, ...node.type.bytes(node.value)
+                ]
+            case "string":
+                return [
+                    `"${node.value}"`,
+                    instr.i32.const, ...i32(this._module.internString(node.value)),
+                ]
+            case "alloca":
+                return [
+                    `alloca ${node.valueType.name()}`,
+                    ...this.sp(), refInstr.const, ...this.offset(idx), refInstr.add,
+                ]
+            case 'op':
+                return [
+                    `${node.selector} (`, ...this.nodeArray(node.args), `)`,
+                    ...node.instr,
+                ]
+            case "call":
+                return [
+                    `call ${node.selector} (`, ...this.nodeArray(node.args), `)`,
+                    instr.call, ...this._module.funcidx(node.module, node.selector)
+                ]
+            case "load":
+                return [`load`, ...this.node(node.ptr), ...this.load(idx)]
+            case "store":
+                return [
+                    `store`, ...this.node(node.value), '->',
+                    ...this.node(node.ptr), ...this.store(node.value)]
+            case 'focus': {
+                const t = RefType.unwrap(this._graph.typeof(node.ptr)) as TupleType
+                return [`focus`, ...this.node(node.ptr), `[${node.field}]`,
+                    instr.i32.const, ...i32(t.offsetAt(node.field)), instr.i32.add]
+            }
+            case "do":
+                return [`{`, ...this.block(node.block), `}`]
+            case "extract":
+                return [
+                    `extract`, ...this.node(node.target), `[${node.field}]`,
+                    ...this.extract(node.target, idx, node.field),
+                ]
+            case "if":
+                return [
+                    `if`, ...this.node(node.cond), instr.if, node.type.blocktype(), `{\n`,
+                    ...this.block(node.then), `} else {\n`, instr.else,
+                    ...this.block(node.else), `}`, instr.end,
+                ]
+            case "while":
+                return [
+                    `while`, instr.loop, blocktype.empty, ...this.block(node.cond),
+                    instr.if, blocktype.empty, `{\n`, ...this.block(node.body), `}`,
+                    instr.br, ...labelidx(1), instr.end, instr.end,
+                ]
+            case "phiResolve":
+                return [`ϕ %${node.phi} =`, ...this.node(node.value), ...this.set(node.phi)]
+
+        }
+    }
+    block(idx: BlockId): LogBytes {
         const block = this._graph.getBlock(idx)
         const out = []
         for (const { tag, value } of block) {
             const nodeType = this._graph.typeof(value)
-            const wasm = this.wasmNode(value)
+            const wasm = this.node(value)
             if (nodeType.sizeof() === 0) {
                 out.push([...wasm, ';'])
             } else {
@@ -321,13 +320,13 @@ class Asm {
         }
         return out.flat()
     }
-    wasmFunc(localCounts: Map<number, number>, stackOffset: number): { bytes: Bytes, logBytes: LogBytes } {
+    func(localCounts: Map<number, number>, stackOffset: number): { bytes: Bytes, logBytes: LogBytes } {
         const logBytes = [
             ...(stackOffset ? [
                 ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.sub,
                 ...this.spSet()
             ] : []),
-            ...this.wasmBlock(0),
+            ...this.block(0),
             ...(stackOffset ? [
                 ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.add,
                 ...this.spSet(),
