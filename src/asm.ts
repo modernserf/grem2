@@ -15,7 +15,7 @@ import {
     elemsec,
     elem,
 } from "./wasm.ts"
-import type { IRGraphReader } from "./ir.ts";
+import type { IRGraphReader, IRHandler } from "./ir.ts";
 
 type Id = number;
 type BlockId = number;
@@ -39,6 +39,7 @@ export type BuiltInFunc = {
     paramTypes: Type[], returnType: Type,
     code: (asm: ModuleAsm) => Bytes
 };
+
 
 export class ModuleAsm {
     types: ModuleType[] = [];
@@ -112,8 +113,16 @@ export class ModuleAsm {
     funcidx(module: string, selector: string): Bytes {
         return funcidx(this.funcidxs.get(module)!.get(selector)!)
     }
-    compile(): Bytes {
-        return module([
+    compile(xs: IRHandler[]): { bytes: Bytes, logBytes: LogBytes } {
+        const logBytes: Array<number | string>[] = [];
+        for (const { module, selector, handler } of xs) {
+            this.defineHandler(module, selector, handler.paramTypes, handler.returnType)
+        }
+        for (const { selector, graph } of xs) {
+            const ls = this.compileHandler(graph)
+            logBytes.push(['func', selector, '{\n', ...ls, '\n}\n']);
+        };
+        const bytes = module([
             typesec(
                 this.types.map(t => {
                     return functype(
@@ -160,6 +169,7 @@ export class ModuleAsm {
                 data(memidx(0), [instr.i32.const, this.STRING_BASE, instr.end], this.stringData)
             ])
         ])
+        return { bytes, logBytes: logBytes.flat() }
     }
 }
 

@@ -1,7 +1,9 @@
 import { err, expected, todo, unknown, unreachable } from "./error.ts"
 import { FuncRefType, RefType, TupleType, TYPES } from "./type.ts"
-import type { Type } from "./type.ts"
+import type { Type, Handler } from "./type.ts"
 import { valtype, } from "./wasm.ts"
+
+export type IRHandler = { module: string, selector: string, handler: Handler, graph: IRGraphReader }
 
 type Id = number
 type BlockId = number
@@ -86,6 +88,18 @@ export class IRGraphWriter extends IRGraph {
         const idx = this.values.length;
         this.values.push(node);
         return idx
+    }
+    static handler(
+        module: string, selector: string, paramTypes: Type[], returnType: Type,
+        builder: (x: IRGraphWriter) => void): IRHandler {
+        const ir = new IRGraphWriter()
+        ir.beginScope()
+        builder(ir);
+        ir.endScope()
+        return {
+            module, selector, graph: ir.toReader(),
+            handler: { tag: 'func', module, selector, paramTypes, returnType },
+        }
     }
     toReader() {
         return new IRGraphReader(this.values, this.blocks);

@@ -1,14 +1,14 @@
 import { parse } from "./parse.ts";
 import { type Module as ASTModule } from "./ast.ts"
 import { blocktype, instr, waferStringToJS, type Bytes, func, memarg, i32 } from './wasm.ts';
-import { unknown, expected } from "./error.ts";
+import { unknown } from "./error.ts";
 import { RefType, TupleType, TYPES, type Type } from "./type.ts";
 import { ModuleAsm } from "./asm.ts";
 import { ModuleCompiler } from "./sema.ts";
+import { type IRHandler } from "./ir.ts";
 
-export function compile(src: string | ASTModule): Record<string, any> {
+export function compile(src: string | ASTModule | IRHandler[]): Record<string, any> {
     const $state = {} as any
-    const ast = typeof src === "string" ? parse(src) : src
     const imports = getImports($state)
     const allLogBytes: Array<number | string>[] = []
     try {
@@ -22,7 +22,19 @@ export function compile(src: string | ASTModule): Record<string, any> {
                 console.log(b)
             }
         }
-        const { bytes, logBytes } = build(ast, imports);
+        let bytes: Bytes
+        let logBytes: (number | string)[]
+        const { module, asm } = moduleInit(imports);
+        if (Array.isArray(src)) {
+            ({ bytes, logBytes } = asm.compile(src))
+        } else if (typeof src === "string") {
+            const ast = parse(src)
+            const xs = module.compile(ast);
+            ({ bytes, logBytes } = asm.compile(xs))
+        } else {
+            const xs = module.compile(src);
+            ({ bytes, logBytes } = asm.compile(xs))
+        }
         allLogBytes.push(logBytes)
         const instance = new WebAssembly.Instance(
             new WebAssembly.Module(Uint8Array.from(bytes)),
@@ -130,9 +142,8 @@ function importTree(imports: Import[]): Record<string, Record<string, any>> {
 
 type Import = { module: string, selector: string, paramTypes: Type[], returnType: Type, fn: any }
 
-function build(ast: ASTModule, imports: Import[]): { bytes: Bytes, logBytes: Array<number | string> } {
-    const name = ast.name.tag === 'identifier' ? ast.name.value : expected('identifier', ast.name.tag);
-    const module = new ModuleCompiler(name);
+function moduleInit(imports: Import[]) {
+    const module = new ModuleCompiler();
     const asm = new ModuleAsm();
     for (const i of imports) {
         asm.loadImport(i)
@@ -150,15 +161,6 @@ function build(ast: ASTModule, imports: Import[]): { bytes: Bytes, logBytes: Arr
             })
         }
     }
-    const logBytes: Array<number | string>[] = [];
-    const xs = module.compile(ast)
-    for (const [selector] of xs) {
-        const { paramTypes, returnType } = module.handlers.get(selector)!
-        asm.defineHandler(name, selector, paramTypes, returnType)
-    }
-    for (const [selector, graph] of xs) {
-        const ls = asm.compileHandler(graph.toReader())
-        logBytes.push(['func', selector, '{\n', ...ls, '\n}\n']);
-    };
-    return { bytes: asm.compile(), logBytes: logBytes.flat() }
+    return { module, asm }
 }
+

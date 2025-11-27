@@ -1,8 +1,8 @@
 import type { Param, Expr, Stmt, Module } from "./ast.ts"
-import { todo, unknown, unreachable } from "./error.ts";
+import { expected, todo, unknown } from "./error.ts";
 import { RefType, TupleType, TYPES } from "./type.ts";
 import type { Type, Handler } from "./type.ts";
-import { IRGraphWriter } from './ir.ts'
+import { IRGraphReader, IRGraphWriter, type IRHandler } from './ir.ts'
 
 type IModule = {
     handlers: Map<string, Handler>,
@@ -10,13 +10,11 @@ type IModule = {
 }
 
 export class ModuleCompiler {
-    name: string;
     modules = new Map<string, IModule>([
         ['native', { handlers: new Map(), types: new Map() }],
         ['memory', { handlers: new Map(), types: new Map() }],
         ['test', { handlers: new Map(), types: new Map() }],
     ]);
-    handlers: Map<string, Handler> = new Map();
     types = new Map([
         ['void', TYPES.void],
         ['int', TYPES.int],
@@ -24,31 +22,39 @@ export class ModuleCompiler {
         ['string', TYPES.string],
         ['float', TYPES.float]
     ])
-    constructor(name: string) {
-        this.name = name;
-        this.modules.set(this.name, this);
+    defineModule(name: string) {
+        this.modules.set(name, { handlers: new Map(), types: new Map() })
     }
-    defineHandler(selector: string, paramTypes: Type[], returnType: Type) {
-        this.handlers.set(selector, { tag: 'func', selector, paramTypes, returnType, module: this.name })
+    defineHandler(module: string, selector: string, paramTypes: Type[], returnType: Type) {
+        const m = this.modules.get(module) ?? unknown('module', module)
+        m.handlers.set(selector, { tag: 'func', module, selector, paramTypes, returnType })
     }
-    compile(module: Module): [string, IRGraphWriter][] {
+    getHandler(module: string, selector: string) {
+        const m = this.modules.get(module) ?? unknown('module', module)
+        return m.handlers.get(selector) ?? unknown('handler', selector)
+    }
+    compile(module: Module): IRHandler[] {
+        const name = module.name.tag === 'identifier' ?
+            module.name.value : expected('module identifier', module.name.tag)
+        this.defineModule(name)
         for (const decl of module.body) {
             switch (decl.tag) {
                 case 'on': {
                     const paramTypes = decl.params.map(param => this.typeExpr(param.type))
                     const returnType = decl.returnType ? this.typeExpr(decl.returnType) : TYPES.void;
-                    this.defineHandler(decl.selector, paramTypes, returnType)
+                    this.defineHandler(name, decl.selector, paramTypes, returnType)
                     break
                 }
             }
         }
-        const out: [string, IRGraphWriter][] = []
+        const out: IRHandler[] = []
         for (const decl of module.body) {
             switch (decl.tag) {
                 case 'on': {
-                    const handler = this.handlers.get(decl.selector)!
-                    const graph = HandlerCompiler.compile(this, handler, decl.params, decl.body);
-                    out.push([decl.selector, graph])
+                    const handler = this.getHandler(name, decl.selector)
+                    const graph = HandlerCompiler.compile(this, handler, decl.params, decl.body)
+                    out.push({ module: name, selector: decl.selector, handler, graph })
+
                 }
             }
         }
@@ -86,11 +92,11 @@ class HandlerCompiler {
         this.module = module;
         this.handler = handler;
     }
-    static compile(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]) {
+    static compile(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]): IRGraphReader {
         const c = new HandlerCompiler(module, handler)
         const rootBlock = c.block(body, params);
         handler.returnType.check(rootBlock.type);
-        return c.graph;
+        return c.graph.toReader();
     }
     callTarget(target: Expr): CallTarget {
         if (target.tag === 'identifier') {
@@ -152,10 +158,8 @@ class HandlerCompiler {
                 return this.graph.identifier(node.value)
             case 'tuple':
                 return this.graph.tuple(node.items.map((item) => this.expr(item)))
-            case 'funcRef': {
-                const h = this.module.handlers.get(node.selector) ?? unknown('handler', node.selector);
-                return this.graph.funcRef(this.module.name, node.selector, h.paramTypes, h.returnType)
-            }
+            case 'funcRef':
+                todo()
             case 'call': {
                 if (node.selector === 'new') {
                     const target = this.expr(node.target);

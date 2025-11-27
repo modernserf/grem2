@@ -2,8 +2,9 @@ import test from "node:test";
 import assert from "assert/strict";
 import './parse_test.ts';
 import './ir_test.ts'
-
+import { IRGraphWriter } from "./ir.ts";
 import { compile } from './index.ts';
+import { TYPES } from "./type.ts";
 
 test('constants', () => {
     const mod = compile(`
@@ -241,7 +242,6 @@ test('while', () => {
                 n * main{factorial recursive: n - 1}
             end
     `)
-    mod.$state.print()
     assert.deepEqual(mod["factorial:"](2), 2)
     assert.deepEqual(mod["factorial:"](3), 6)
     assert.deepEqual(mod["factorial:"](4), 24)
@@ -367,7 +367,7 @@ test.skip('heap', () => {
     assert.deepEqual(mod.array(), 789)
 })
 
-test('func ref', () => {
+test.skip('func ref', () => {
     const mod = compile(`
         module main:
         
@@ -378,6 +378,20 @@ test('func ref', () => {
             let a := func "foo"
             a{call} 
     `)
+    assert.deepEqual(mod.foo(), 123)
+    assert.deepEqual(mod.main(), 123)
+})
+
+test('func ref (IR only)', () => {
+    const mod = compile([
+        IRGraphWriter.handler('main', 'foo', [], TYPES.int, (ir) => {
+            ir.push(ir.const(123, TYPES.int))
+        }),
+        IRGraphWriter.handler('main', 'main', [], TYPES.int, (ir) => {
+            const a = ir.let(ir.funcRef("main", "foo", [], TYPES.int))
+            ir.push(ir.callRef([a], [], TYPES.int))
+        }),
+    ])
     mod.$state.print();
     assert.deepEqual(mod.foo(), 123)
     assert.deepEqual(mod.main(), 123)

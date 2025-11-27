@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "assert/strict";
 import { TupleType, TYPES } from './type.ts'
-import { IRGraph } from './ir.ts';
+import { IRGraphWriter } from './ir.ts';
 
-const int = (n: number) => IR.const(TYPES.int, n)
+
+
+
+
+
 
 // test('preferLocals', () => {
 //     const node = IR.do(
