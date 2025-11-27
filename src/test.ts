@@ -4,7 +4,7 @@ import './parse_test.ts';
 import './ir_test.ts'
 import { IRGraphWriter } from "./ir.ts";
 import { compile } from './index.ts';
-import { TYPES } from "./type.ts";
+import { FuncRefType, RefType, TupleType, TYPES } from "./type.ts";
 
 test('constants', () => {
     const mod = compile(`
@@ -392,7 +392,43 @@ test('func ref (IR only)', () => {
             ir.push(ir.callRef([a], [], TYPES.int))
         }),
     ])
-    mod.$state.print();
+    // mod.$state.print();
     assert.deepEqual(mod.foo(), 123)
     assert.deepEqual(mod.main(), 123)
+})
+
+test('closures', () => {
+    const f = new FuncRefType([], TYPES.int)
+    const ct = new TupleType([f, TYPES.int])
+    const ctr = new RefType(ct)
+    f.paramTypes = [ctr, TYPES.int]
+    const voidPtr = new RefType(TYPES.void)
+
+    const mod = compile([
+        IRGraphWriter.handler('main', '{closure}:', [voidPtr, TYPES.int], TYPES.int, (ir) => {
+            const arg = ir.param(voidPtr)
+            const value = ir.param(TYPES.int)
+            const ctx = ir.let(ir.op('cast:', [arg], ctr, []))
+            const ctxVal = ir.let(ir.load(ir.focus(ctx, 1)))
+            ir.push(ir.op('+:', [value, ctxVal], TYPES.int, [TYPES.int.instr().add]))
+        }),
+        IRGraphWriter.handler('main', 'apply:', [voidPtr], TYPES.int, (ir) => {
+            const closure = ir.param(voidPtr)
+            // treat ref to tuple as ref to first item
+            const asFp = ir.op('cast:', [closure], new RefType(new FuncRefType([], TYPES.int)), [])
+            const fptr = ir.let(ir.load(asFp))
+            const val = ir.const(123, TYPES.int)
+            ir.push(ir.callRef([fptr, closure, val], [voidPtr, TYPES.int], TYPES.int))
+        }),
+        IRGraphWriter.handler('main', 'main', [], TYPES.int, (ir) => {
+            const ptr = ir.let(ir.alloca(ct))
+            ir.push(ir.store(ptr, ir.tuple([
+                ir.funcRef('main', '{closure}:', [voidPtr, TYPES.int], TYPES.int),
+                ir.const(10, TYPES.int)
+            ])))
+            ir.push(ir.call('main', 'apply:', [ir.op('cast:', [ptr], voidPtr, [])], TYPES.int))
+        })
+    ])
+    mod.$state.print();
+    assert.deepEqual(mod.main(), 133)
 })

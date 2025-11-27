@@ -295,7 +295,7 @@ class Asm {
                 return [`ref ${node.selector}`, ...this.funcIndirect(node.module, node.selector)]
             case 'callRef':
                 return [
-                    `call ${node.target} (`, ...this.nodeArray(node.args), `)`,
+                    `call ref (`, ...this.nodeArray(node.args), `)`,
                     ...this.node(node.target), ...this.callIndirect(node.paramTypes, node.type),
                 ]
             case "load":
@@ -349,7 +349,7 @@ class Asm {
                         }
                         break
                     case 'drop':
-                        out.push([...wasm, `;`, ...this.drop(value)])
+                        out.push([`drop`, ...wasm, `;`, ...this.drop(value)])
                         break
                     case "push":
                         out.push([...wasm, ';'])

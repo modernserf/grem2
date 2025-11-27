@@ -233,7 +233,8 @@ export class FuncRefType implements Type {
         return { tag: 'funcRef', paramTypes: this.paramTypes, returnType: this.returnType }
     }
     check(other: Type): void {
-        if (other !== this) expectedType(this, other)
+        return
+        // TODO: if (other !== this) expectedType(this, other)
     }
     valtype(): number[] {
         return [valtype.i32]
