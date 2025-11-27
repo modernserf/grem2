@@ -1,8 +1,20 @@
 import type { Param, Expr, Stmt, Module } from "./ast.ts"
 import { expected, todo, unknown } from "./error.ts";
-import { RefType, TupleType, TYPES } from "./type.ts";
-import type { Type, Handler } from "./type.ts";
+import { check, sizeof, typeLabel, TYPES, type Type } from "./type.ts";
 import { IRGraphReader, IRGraphWriter, type IRHandler } from './ir.ts'
+import { boolHandlers, floatHandlers, intHandlers } from "./primitives.ts";
+import { type Bytes } from "./wasm.ts";
+
+export type Handler = { paramTypes: Type[], returnType: Type } & (
+    | { tag: 'primitive', bytes: Bytes, selector: string }
+    | { tag: 'func', module: string, selector: string }
+    | { tag: 'ref', name: string }
+    | { tag: 'load' }
+    | { tag: 'store' }
+    | { tag: 'extract', index: number }
+    | { tag: 'focus', index: number }
+    | { tag: 'funcRef' }
+)
 
 type IModule = {
     handlers: Map<string, Handler>,
@@ -65,9 +77,9 @@ export class ModuleCompiler {
             case 'identifier':
                 return this.types.get(expr.value) ?? unknown('type', expr.value)
             case 'tuple':
-                return new TupleType(expr.items.map(t => this.typeExpr(t)))
+                return TYPES.tuple(expr.items.map(t => this.typeExpr(t)))
             case 'call':
-                if (expr.selector === "ref") return new RefType(this.typeExpr(expr.target))
+                if (expr.selector === "ref") return TYPES.ref(this.typeExpr(expr.target))
                 unknown('type', expr.selector)
             default:
                 todo('type expr')
@@ -95,7 +107,7 @@ class HandlerCompiler {
     static compile(module: ModuleCompiler, handler: Handler, params: Param[], body: Stmt[]): IRGraphReader {
         const c = new HandlerCompiler(module, handler)
         const rootBlock = c.block(body, params);
-        handler.returnType.check(rootBlock.type);
+        check(handler.returnType, rootBlock.type)
         return c.graph.toReader();
     }
     callTarget(target: Expr): CallTarget {
@@ -112,6 +124,42 @@ class HandlerCompiler {
         } catch (e) { }
         return { tag: 'expr', expr: this.expr(target) }
     }
+    exprHandler(t: Type, selector: string): CallHandler {
+        switch (t.tag) {
+            case 'primitive':
+                switch (t.id) {
+                    case 'int':
+                        return intHandlers.get(selector) ?? unknown('handler', selector)
+                    case 'bool':
+                        return boolHandlers.get(selector) ?? unknown('handler', selector)
+                    case 'float':
+                        return floatHandlers.get(selector) ?? unknown('handler', selector)
+                    default:
+                        todo('primitive handlers')
+                }
+            case 'aggregate': {
+                const fields = new Map(t.items.map((type, index) => [`${index}`, { type, index }]))
+                const { type: returnType, index } = fields.get(selector) ?? unknown('field', selector)
+                return { tag: 'extract', index, paramTypes: [t], returnType }
+            }
+            case 'ref': {
+                if (selector === 'deref') return { tag: 'load', paramTypes: [t], returnType: t.type }
+                if (selector === 'deref:') return { tag: 'store', paramTypes: [t, t.type], returnType: TYPES.void }
+                const refHandler = this.exprHandler(t.type, selector) ?? unknown('handler', selector)
+                if (refHandler.tag === 'extract') {
+                    return {
+                        tag: 'focus', index: refHandler.index, paramTypes: [t],
+                        returnType: TYPES.ref(refHandler.returnType)
+                    }
+                }
+                todo('other ref handler')
+            }
+            case "funcref":
+                // TODO: handle multiple args
+                if (selector !== 'call') unknown('handler', selector)
+                return { tag: 'funcRef', paramTypes: t.paramTypes, returnType: t.returnType }
+        }
+    }
     callHandler(target: CallTarget, selector: string, args: Id[]): CallHandler {
         switch (target.tag) {
             case "module":
@@ -120,20 +168,20 @@ class HandlerCompiler {
                 if (selector === 'ref') {
                     const type = this.graph.typeof(target.expr)
                     return {
-                        tag: 'ref', name: target.name, paramTypes: [type], returnType: new RefType(type)
+                        tag: 'ref', name: target.name, paramTypes: [type], returnType: TYPES.ref(type)
                     };
                 }
             // falltrough
             case "expr":
-                return this.graph.typeof(target.expr).getHandler(selector) ?? unknown('handler', selector)
+                return this.exprHandler(this.graph.typeof(target.expr), selector)
             case "type":
                 switch (selector) {
                     case 'cast:': {
                         const et = this.graph.typeof(args[0]);
-                        if (et.sizeof() !== target.type.sizeof()) todo('size mismatch')
+                        // if (et.sizeof() !== target.type.sizeof()) todo('size mismatch')
                         // a no-op function that just changes the type
                         return {
-                            tag: 'primitive', selector: `${target.type.name()} cast:`, bytes: [],
+                            tag: 'primitive', selector: `${typeLabel(target.type)} cast:`, bytes: [],
                             paramTypes: [et], returnType: target.type,
                         }
                     }
@@ -164,8 +212,8 @@ class HandlerCompiler {
                 if (node.selector === 'new') {
                     const target = this.expr(node.target);
                     const type = this.graph.typeof(target)
-                    const size = this.graph.const(type.sizeof(), TYPES.int)
-                    const ptr = this.graph.call("memory", "malloc:", [size], new RefType(type))
+                    const size = this.graph.const(sizeof(type), TYPES.int)
+                    const ptr = this.graph.call("memory", "malloc:", [size], TYPES.ref(type))
                     this.graph.let(ptr);
                     this.graph.push(this.graph.store(ptr, target));
                     return ptr
@@ -178,7 +226,7 @@ class HandlerCompiler {
                 }
                 const handler = this.callHandler(target, node.selector, args)
                 for (const [i, paramType] of handler.paramTypes.entries()) {
-                    paramType.check(this.graph.typeof(args[i]))
+                    check(paramType, this.graph.typeof(args[i]))
                 }
                 switch (handler.tag) {
                     case 'primitive':
@@ -188,13 +236,13 @@ class HandlerCompiler {
                     case 'ref':
                         return this.graph.ref(handler.name);
                     case 'load':
-                        return this.graph.load(args[0])
+                        return this.graph.load(args[0], handler.returnType)
                     case 'store':
                         return this.graph.store(args[0], args[1])
                     case 'extract':
-                        return this.graph.extract(args[0], handler.index)
+                        return this.graph.extract(args[0], handler.index, handler.returnType)
                     case 'focus':
-                        return this.graph.focus(args[0], handler.index)
+                        return this.graph.focus(args[0], handler.index, handler.returnType)
                     case "funcRef":
                         return this.graph.callRef(args, handler.paramTypes, handler.returnType)
                 }
@@ -209,10 +257,10 @@ class HandlerCompiler {
             case 'if': {
                 if (node.conds.length > 1) todo('else if')
                 const c = this.expr(node.conds[0].cond)
-                TYPES.bool.check(this.graph.typeof(c))
+                check(TYPES.bool, this.graph.typeof(c))
                 const t = this.block(node.conds[0].then)
                 const e = this.block(node.else)
-                t.type.check(e.type)
+                check(t.type, e.type)
                 return this.graph.if(c, t, e, e.type)
             }
         }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "assert/strict";
-import { TupleType, TYPES } from './type.ts'
+import { TYPES } from './type.ts'
 import { IRGraphWriter } from './ir.ts';
 
 

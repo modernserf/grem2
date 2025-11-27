@@ -2,7 +2,7 @@ import { parse } from "./parse.ts";
 import { type Module as ASTModule } from "./ast.ts"
 import { blocktype, instr, waferStringToJS, type Bytes, func, memarg, i32 } from './wasm.ts';
 import { unknown } from "./error.ts";
-import { RefType, TupleType, TYPES, type Type } from "./type.ts";
+import { TYPES, type Type } from "./type.ts";
 import { ModuleAsm } from "./asm.ts";
 import { ModuleCompiler } from "./sema.ts";
 import { type IRHandler } from "./ir.ts";
@@ -50,7 +50,7 @@ export function compile(src: string | ASTModule | IRHandler[]): Record<string, a
 }
 
 // load /store utility fns for getting things on/off stack, one word at a time 
-const ptrType = new RefType(TYPES.void);
+const ptrType = TYPES.ref(TYPES.void);
 const utils: Record<string, Record<string, { paramTypes: Type[], returnType: Type, code: (asm: ModuleAsm) => Bytes }>> = {
     test: {
         "assert:": {
@@ -66,7 +66,7 @@ const utils: Record<string, Record<string, { paramTypes: Type[], returnType: Typ
     memory: {
         "load i32:": {
             paramTypes: [ptrType],
-            returnType: new TupleType([TYPES.int, ptrType]),
+            returnType: TYPES.tuple([TYPES.int, ptrType]),
             code: () => func([], [
                 instr.local.get, 0, instr.i32.load, ...memarg(0, 0),
                 instr.local.get, 0, instr.i32.const, 4, instr.i32.add, instr.end,
@@ -74,7 +74,7 @@ const utils: Record<string, Record<string, { paramTypes: Type[], returnType: Typ
         },
         "load f64:": {
             paramTypes: [ptrType],
-            returnType: new TupleType([TYPES.float, ptrType]),
+            returnType: TYPES.tuple([TYPES.float, ptrType]),
             code: () => func([], [
                 instr.local.get, 0, instr.f64.load, ...memarg(0, 0),
                 instr.local.get, 0, instr.i32.const, 8, instr.i32.add, instr.end,

@@ -4,7 +4,8 @@ import './parse_test.ts';
 import './ir_test.ts'
 import { IRGraphWriter } from "./ir.ts";
 import { compile } from './index.ts';
-import { FuncRefType, RefType, TupleType, TYPES } from "./type.ts";
+import { defineStruct, type Type, TYPES } from "./type.ts";
+import { instr } from "./wasm.ts";
 
 test('constants', () => {
     const mod = compile(`
@@ -397,26 +398,27 @@ test('func ref (IR only)', () => {
     assert.deepEqual(mod.main(), 123)
 })
 
-test('closures', () => {
-    const f = new FuncRefType([], TYPES.int)
-    const ct = new TupleType([f, TYPES.int])
-    const ctr = new RefType(ct)
-    f.paramTypes = [ctr, TYPES.int]
-    const voidPtr = new RefType(TYPES.void)
+test('closures (IR)', () => {
+    const voidPtr = TYPES.ref(TYPES.void)
+    const f = TYPES.funcref([voidPtr, TYPES.int], TYPES.int)
+    const ct = TYPES.tuple([f, TYPES.int])
+    const ctr = TYPES.ref(ct)
+    const loadFocus = (ir: IRGraphWriter, ptr: number, field: number, type: Type) =>
+        ir.load(ir.focus(ptr, field, TYPES.ref(type)), type)
 
     const mod = compile([
         IRGraphWriter.handler('main', '{closure}:', [voidPtr, TYPES.int], TYPES.int, (ir) => {
             const arg = ir.param(voidPtr)
             const value = ir.param(TYPES.int)
             const ctx = ir.let(ir.op('cast:', [arg], ctr, []))
-            const ctxVal = ir.let(ir.load(ir.focus(ctx, 1)))
-            ir.push(ir.op('+:', [value, ctxVal], TYPES.int, [TYPES.int.instr().add]))
+            const ctxVal = ir.let(loadFocus(ir, ctx, 1, TYPES.int))
+            ir.push(ir.op('+:', [value, ctxVal], TYPES.int, [instr.i32.add]))
         }),
         IRGraphWriter.handler('main', 'apply:', [voidPtr], TYPES.int, (ir) => {
             const closure = ir.param(voidPtr)
             // treat ref to tuple as ref to first item
-            const asFp = ir.op('cast:', [closure], new RefType(new FuncRefType([], TYPES.int)), [])
-            const fptr = ir.let(ir.load(asFp))
+            const asFp = ir.op('cast:', [closure], TYPES.ref(TYPES.funcref([], TYPES.int)), [])
+            const fptr = ir.let(ir.load(asFp, TYPES.funcref([], TYPES.int)))
             const val = ir.const(123, TYPES.int)
             ir.push(ir.callRef([fptr, closure, val], [voidPtr, TYPES.int], TYPES.int))
         }),
@@ -429,6 +431,57 @@ test('closures', () => {
             ir.push(ir.call('main', 'apply:', [ir.op('cast:', [ptr], voidPtr, [])], TYPES.int))
         })
     ])
-    mod.$state.print();
+    // mod.$state.print();
     assert.deepEqual(mod.main(), 133)
+})
+
+test('struct (IR)', () => {
+    const { type: Point } = defineStruct('Point', [
+        { name: 'x', type: TYPES.int },
+        { name: 'y', type: TYPES.int },
+    ])
+    const refP = TYPES.ref(Point);
+
+    const add = (ir: IRGraphWriter, l: number, r: number) => ir.op('+:', [l, r], TYPES.int, [instr.i32.add])
+    const sub = (ir: IRGraphWriter, l: number, r: number) => ir.op('-:', [l, r], TYPES.int, [instr.i32.sub])
+    const loadFocus = (ir: IRGraphWriter, ptr: number, field: number, type: Type) =>
+        ir.load(ir.focus(ptr, field, TYPES.ref(type)), type)
+
+    const mod = compile([
+        IRGraphWriter.handler('main', 'abs:', [TYPES.int], TYPES.int, (ir) => {
+            const x = ir.param(TYPES.int);
+            const zero = ir.const(0, TYPES.int)
+
+            ir.push(ir.if(
+                ir.op('<:', [x, zero], TYPES.int, [instr.i32.lt_s]),
+                ir.withScope((ir) => ir.push(sub(ir, zero, x))),
+                ir.withScope((_) => ir.push(x)),
+                TYPES.int,
+            ))
+        }),
+        IRGraphWriter.handler('Point', 'manhattan distance:', [refP, refP], TYPES.int, (ir) => {
+            const l = ir.param(refP)
+            const r = ir.param(refP)
+            const xs = ir.let(sub(ir, loadFocus(ir, l, 0, TYPES.int), loadFocus(ir, r, 0, TYPES.int)))
+            const ys = ir.let(sub(ir, loadFocus(ir, l, 1, TYPES.int), loadFocus(ir, r, 1, TYPES.int)))
+            ir.push(add(ir,
+                ir.call('main', 'abs:', [xs], TYPES.int),
+                ir.call('main', 'abs:', [ys], TYPES.int),
+            ))
+        }),
+        IRGraphWriter.handler('main', 'main', [TYPES.int, TYPES.int], TYPES.int, (ir) => {
+            const x = ir.param(TYPES.int)
+            const y = ir.param(TYPES.int)
+            const l = ir.let(ir.alloca(Point))
+            ir.push(ir.store(l, ir.tuple([ir.const(123, TYPES.int), ir.const(456, TYPES.int)], Point)))
+            const r = ir.let(ir.alloca(Point))
+            ir.push(ir.store(r, ir.tuple([x, y], Point)))
+
+            ir.push(ir.call('Point', 'manhattan distance:', [l, r], TYPES.int))
+        })
+    ])
+    mod.$state.print();
+    assert.deepEqual(mod.main(123, 456), 0)
+    assert.deepEqual(mod.main(0, 456), 123)
+    assert.deepEqual(mod.main(0, 0), 123 + 456)
 })

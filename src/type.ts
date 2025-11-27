@@ -1,260 +1,102 @@
-import { todo, expected, unreachable, unknown } from "./error.ts";
-import { instr, valtype, i32, f64, blocktype } from "./wasm.ts"
-import type { Bytes } from './wasm.ts';
-
-function expectedType(e: Type, r: Type): never {
-    expected(e.name(), r.name())
-}
-
-export type Handler = { paramTypes: Type[], returnType: Type } & (
-    | { tag: 'primitive', bytes: Bytes, selector: string }
-    | { tag: 'func', module: string, selector: string }
-    | { tag: 'ref', name: string }
-    | { tag: 'load' }
-    | { tag: 'store' }
-    | { tag: 'extract', index: number }
-    | { tag: 'focus', index: number }
-    | { tag: 'funcRef' }
-)
-
-export interface Type {
-    getHandler(selector: string): Handler | undefined;
-    check(other: Type): void;
-    name(): string;
-    valtype(): number[]; // -- locals, fn params
-    instr(): Record<string, number>; // -- const, load, store
-    sizeof(): number; // -- memory size, is void
-    blocktype(): number; // -- if exprs
-    bytes(value: any): Bytes; // -- const
-    words(): Type[]
-}
-
-type PrimitiveTypeConfig = {
-    name: string,
-    valtype: number,
-    blocktype: number,
-    instr: Record<string, number>,
-    sizeof: number,
-    bytes: (n: number) => Bytes
-}
-
-class PrimitiveType implements Type {
-    config: PrimitiveTypeConfig;
-    handlers = new Map<string, Handler>()
-    constructor(config: PrimitiveTypeConfig) {
-        this.config = config;
-    }
-    getHandler(selector: string) {
-        return this.handlers.get(selector)
-    }
-    check(t: Type) {
-        if (t !== this) expectedType(this, t)
-    }
-    name(): string {
-        return this.config.name;
-    }
-    valtype(): number[] {
-        if (!this.config.valtype) return []
-        return [this.config.valtype];
-    }
-    blocktype(): number {
-        return this.config.blocktype;
-    }
-    instr() { return this.config.instr }
-    sizeof(): number {
-        return this.config.sizeof
-    }
-    bytes(value: number) {
-        return this.config.bytes(value)
-    }
-    words() {
-        return [this]
-    }
-}
-
-export const TYPES: Record<string, PrimitiveType> = {
-    void: new PrimitiveType({ name: 'void', valtype: 0, blocktype: 0, sizeof: 0, instr: instr.i32, bytes: i32 }),
-    int: new PrimitiveType({ name: 'int', valtype: valtype.i32, blocktype: blocktype.i32, sizeof: 4, instr: instr.i32, bytes: i32 }),
-    bool: new PrimitiveType({ name: 'bool', valtype: valtype.i32, blocktype: blocktype.i32, sizeof: 4, instr: instr.i32, bytes: i32 }),
-    float: new PrimitiveType({ name: 'float', valtype: valtype.f64, blocktype: blocktype.f64, sizeof: 8, instr: instr.f64, bytes: f64 }),
-    // for now string is an opaque pointer
-    string: new PrimitiveType({ name: 'string', valtype: valtype.i32, blocktype: blocktype.i32, sizeof: 4, instr: instr.i32, bytes: i32 }),
-}
-
-const addSelector = ([selector, handler]: any): [string, Handler] => [selector, { ...handler, selector, pure: true }];
-TYPES.int.handlers = new Map([
-    ["+:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.add] }],
-    ["-:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.sub] },],
-    ["*:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.mul] },],
-    ["/:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.int, bytes: [instr.i32.div_s] },],
-    ["==:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.eq] },],
-    ["!=:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.ne] },],
-    ["<:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.lt_s] },],
-    ["<=:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.le_s] },],
-    [">:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.gt_s] },],
-    [">=:", { tag: 'primitive', paramTypes: [TYPES.int, TYPES.int], returnType: TYPES.bool, bytes: [instr.i32.ge_s] },],
-].map(addSelector))
-TYPES.bool.handlers = new Map([
-    ['!', { tag: 'primitive', paramTypes: [TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.eq_z] }],
-    ['&&:', { tag: 'primitive', paramTypes: [TYPES.bool, TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.and] }],
-    ['||:', { tag: 'primitive', paramTypes: [TYPES.bool, TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.or] }],
-    ['^^:', { tag: 'primitive', paramTypes: [TYPES.bool, TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.xor] }],
-    ["==:", { tag: 'primitive', paramTypes: [TYPES.bool, TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.eq] },],
-    ["!=:", { tag: 'primitive', paramTypes: [TYPES.bool, TYPES.bool], returnType: TYPES.bool, bytes: [instr.i32.ne] },],
-].map(addSelector))
-TYPES.float.handlers = new Map([
-    ["+:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.float, bytes: [instr.f64.add] }],
-    ["-:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.float, bytes: [instr.f64.sub] },],
-    ["*:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.float, bytes: [instr.f64.mul] },],
-    ["/:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.float, bytes: [instr.f64.div] },],
-    ["==:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.eq] },],
-    ["!=:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.ne] },],
-    ["<:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.lt] },],
-    ["<=:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.le] },],
-    [">:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.gt] },],
-    [">=:", { tag: 'primitive', paramTypes: [TYPES.float, TYPES.float], returnType: TYPES.bool, bytes: [instr.f64.ge] },],
-].map(addSelector))
-
-function parseField(number: string): number | undefined {
-    const n = Number(number)
-    if (Number.isNaN(n)) return undefined
-    return n
-}
+import { todo, expected, unreachable } from "./error.ts";
+import { instr, valtype } from "./wasm.ts"
 
 export const refInstr = instr.i32;
-export class RefType implements Type {
-    refType: Type;
-    static unwrap(t: Type) {
-        if (t instanceof RefType) return t.refType;
-        expected('ref', t.name())
-    }
-    constructor(refType: Type) {
-        this.refType = refType
-    }
-    getHandler(selector: string): Handler | undefined {
-        if (selector === 'deref') return { tag: 'load', paramTypes: [this], returnType: this.refType }
-        if (selector === 'deref:') return { tag: 'store', paramTypes: [this, this.refType], returnType: TYPES.void }
-        const refHandler = this.refType.getHandler(selector)
-        if (refHandler?.tag === 'extract') {
-            return { tag: 'focus', index: refHandler.index, paramTypes: [this], returnType: new RefType(refHandler.returnType) }
-        }
-        return undefined
-    }
-    check(t: Type) {
-        if (t instanceof RefType) return this.refType.check(t.refType)
-        expectedType(this, t)
-    }
-    name(): string {
-        return `ref ${this.refType.name()}`;
-    }
-    valtype(): number[] {
-        return [valtype.i32];
-    }
-    blocktype(): number {
-        return blocktype.i32;
-    }
-    instr() { return instr.i32 }
-    sizeof(): number {
-        return 4
-    }
-    bytes(value: number) {
-        return i32(value)
-    }
-    words() {
-        return [this]
+
+export type Type = (
+    | { tag: 'primitive', id: string, valtype: number }
+    | { tag: 'aggregate', items: Type[], id?: string }
+    | { tag: 'ref', type: Type }
+    | { tag: 'funcref', paramTypes: Type[], returnType: Type }
+)
+// TODO: recursive types
+
+export const TYPES = {
+    void: { tag: 'aggregate', items: [] } as Type,
+    int: { tag: 'primitive', id: `int`, valtype: valtype.i32 } as Type,
+    bool: { tag: 'primitive', id: `bool`, valtype: valtype.i32 } as Type,
+    float: { tag: 'primitive', id: `float`, valtype: valtype.f64 } as Type,
+    // for now string is an opaque pointer
+    string: { tag: 'primitive', id: `string`, valtype: valtype.i32 } as Type,
+    tuple: (items: Type[]): Type => ({ tag: 'aggregate', items }),
+    ref: (type: Type): Type => ({ tag: 'ref', type }),
+    funcref: (paramTypes: Type[], returnType: Type): Type => ({ tag: 'funcref', paramTypes, returnType })
+}
+
+export function defineStruct(id: string, fields: { name: string, type: Type }[]) {
+    const type: Type = { tag: 'aggregate', id, items: fields.map(f => f.type) }
+    // TODO: use field names to generate handlers
+    return { type }
+}
+
+export function valtypes(t: Type): number[] {
+    switch (t.tag) {
+        case 'primitive':
+            // TODO: void is empty aggregate instead of primitive
+            if (!t.valtype) return []
+            return [t.valtype]
+        case 'ref':
+        case 'funcref':
+            return [valtype.i32]
+        case 'aggregate':
+            return t.items.flatMap(valtypes)
     }
 }
 
-export class TupleType implements Type {
-    items: Type[]
-    static unpackFields(t: Type): Type[] {
-        if (t instanceof TupleType) return t.items
-        expected('tuple', t.name())
-    }
-    constructor(items: Type[]) {
-        this.items = items;
-    }
-    getHandler(selector: string): Handler | undefined {
-        const index = parseField(selector) ?? todo('invalid field')
-        if (!this.items[index]) todo('invalid field')
-        return { tag: 'extract', index, paramTypes: [this], returnType: this.items[index] }
-    }
-    check(t: Type) {
-        if (t instanceof TupleType && t.items.length === this.items.length) {
-            for (const [i, item] of t.items.entries()) {
-                this.items[i].check(item)
+export function sizeof(t: Type): number {
+    switch (t.tag) {
+        case 'primitive':
+            switch (t.valtype) {
+                case valtype.i32:
+                case valtype.f32:
+                    return 4
+                case valtype.f64:
+                case valtype.i64:
+                    return 8
+                default:
+                    unreachable()
             }
-        } else {
-            expectedType(this, t)
-        }
-    }
-    name() {
-        return `(${this.items.map(t => t.name()).join(',')})`
-    }
-    valtype(): number[] {
-        return this.items.flatMap(t => t.valtype())
-    }
-    blocktype(): number {
-        // I think used tuples need to be registered as functypes, like
-        // (1, 2) has functype [] -> [valtype.i32, valtype.i32]
-        // https://webassembly.github.io/spec/core/bikeshed/#block-types
-        todo('tuple block type')
-    }
-    instr(): any { todo() }
-    sizeof(): number {
-        return this.items.reduce((a, b) => a + b.sizeof(), 0)
-    }
-    bytes(values: number[]): Bytes {
-        return values.map((val, i) => this.items[i].bytes(val)).flat()
-    }
-    words() {
-        return this.items.flatMap(t => t.words())
-    }
-    offsetAt(index: number) {
-        let offset = 0
-        for (const [i, field] of this.items.entries()) {
-            if (i === index) return offset
-            offset += field.sizeof()
-        }
-        unreachable()
+        case 'funcref':
+        case 'ref':
+            return 4
+        case 'aggregate':
+            return t.items.reduce((sum, t) => sum + sizeof(t), 0)
     }
 }
 
-export class FuncRefType implements Type {
-    paramTypes: Type[];
-    returnType: Type;
-    constructor(paramTypes: Type[], returnType: Type) {
-        this.paramTypes = paramTypes;
-        this.returnType = returnType
+export function typeLabel(t: Type): string {
+    switch (t.tag) {
+        case 'primitive':
+            return t.id
+        case 'funcref':
+            return `func (${t.paramTypes.map(typeLabel).join(',')}) -> ${typeLabel(t.returnType)}`
+        case 'ref':
+            return `ref ${typeLabel(t.type)}`
+        case 'aggregate':
+            return `(${t.items.map(typeLabel).join(', ')})`
     }
-    getHandler(selector: string): Handler | undefined {
-        // TODO: handle multiple args
-        if (selector !== 'call') return
-        return { tag: 'funcRef', paramTypes: this.paramTypes, returnType: this.returnType }
-    }
-    check(other: Type): void {
-        return
-        // TODO: if (other !== this) expectedType(this, other)
-    }
-    valtype(): number[] {
-        return [valtype.i32]
-    }
-    name(): string {
-        return "funcref"
-    }
-    instr(): Record<string, number> {
-        return instr.i32
-    }
-    sizeof(): number {
-        return 4
-    }
-    bytes(value: number) {
-        return i32(value)
-    }
-    words() {
-        return [this]
-    }
-    blocktype(): number {
-        todo()
+}
+
+function expectedType_(e: Type, r: Type): never {
+    expected(typeLabel(e), typeLabel(r))
+}
+export function check(l: Type, r: Type) {
+    switch (l.tag) {
+        case 'primitive':
+            if (l.tag !== r.tag || l.valtype !== r.valtype) expectedType_(l, r)
+            return
+        case "aggregate":
+            if (l.tag !== r.tag || l.id !== r.id || l.items.length !== r.items.length) expectedType_(l, r)
+            l.items.forEach((ll, i) => check(ll, r.items[i]))
+            return
+        case "ref":
+            if (l.tag !== r.tag) expectedType_(l, r)
+            check(l.type, r.type)
+            return
+        case "funcref":
+            if (l.tag !== r.tag || l.paramTypes.length !== r.paramTypes.length) expectedType_(l, r)
+            l.paramTypes.forEach((ll, i) => check(ll, r.paramTypes[i]))
+            check(l.returnType, r.returnType)
+            return
     }
 }

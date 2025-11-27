@@ -1,21 +1,14 @@
-import { todo } from "./error.ts"
-import { refInstr, RefType, TupleType, type Type } from "./type.ts"
+import { type Type, refInstr, sizeof, typeLabel, valtypes } from "./type.ts"
 import {
     func, funcidx, globalidx, i32, instr, localidx, locals, valtype,
     code, codesec, data, datasec, export_, exportdesc, exportsec, funcsec, functype,
     global, globalsec, globaltype, import_, importdesc, importsec, limits,
     mem, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec,
-    blocktype,
-    labelidx,
-    tableidx,
-    tablesec,
-    table,
-    tabletype,
-    elemtype,
-    elemsec,
-    elem,
+    blocktype, labelidx, tableidx, tablesec, table, tabletype, elemtype, elemsec, elem,
+    f64,
 } from "./wasm.ts"
 import type { IRGraphReader, IRHandler } from "./ir.ts";
+import { todo, unreachable } from "./error.ts";
 
 type Id = number;
 type BlockId = number;
@@ -39,7 +32,6 @@ export type BuiltInFunc = {
     paramTypes: Type[], returnType: Type,
     code: (asm: ModuleAsm) => Bytes
 };
-
 
 export class ModuleAsm {
     types: ModuleType[] = [];
@@ -103,10 +95,7 @@ export class ModuleAsm {
         this.addFunc(module, selector, funcidx)
     }
     compileHandler(graph: IRGraphReader) {
-        const { locals, localCounts } = graph.allocateLocals();
-        const { offsets, stackOffset } = graph.allocateStackMemory();
-        const ctx = new Asm(this, graph, locals, offsets)
-        const { bytes, logBytes } = ctx.func(localCounts, stackOffset)
+        const { bytes, logBytes } = Asm.func(this, graph)
         this.codes.push(bytes);
         return logBytes
     }
@@ -126,8 +115,8 @@ export class ModuleAsm {
             typesec(
                 this.types.map(t => {
                     return functype(
-                        t.paramTypes.flatMap(tt => tt.valtype()),
-                        t.returnType.sizeof() ? t.returnType.valtype() : []
+                        t.paramTypes.flatMap(tt => valtypes(tt)),
+                        valtypes(t.returnType)
                     )
                 }),
             ),
@@ -175,15 +164,82 @@ export class ModuleAsm {
 
 class Asm {
     visited = new Set<Id>();
-    _locals: Map<Id, number[]>;
-    _offsets: Map<Id, number>;
+    _locals: Map<Id, number[]> = new Map()
+    _offsets: Map<Id, number> = new Map();
     _graph: IRGraphReader;
     _module: ModuleAsm;
-    constructor(module: ModuleAsm, graph: IRGraphReader, locals: Map<Id, number[]>, offsets: Map<Id, number>) {
+    constructor(module: ModuleAsm, graph: IRGraphReader) {
         this._module = module;
         this._graph = graph;
-        this._locals = locals;
-        this._offsets = offsets;
+    }
+    static func(module: ModuleAsm, graph: IRGraphReader) {
+        const asm = new Asm(module, graph)
+        return asm._func()
+    }
+    allocateStackMemory() {
+        let stackOffset = 0
+        for (const [i, node] of this._graph.values.entries()) {
+            if (node.tag === 'alloca') {
+                this._offsets.set(i, stackOffset);
+                stackOffset += sizeof(node.valueType)
+            }
+        }
+        return stackOffset
+    }
+    allocateLocals() {
+        // locals are numbered -- first params, then locals grouped by valtype.
+        const nextIdx = { params: 0, i32: 0, f64: 0 };
+        type OffsetType = keyof typeof nextIdx
+        type RawLocal = { index: number, offsetType: OffsetType }
+        const rawLocals = new Map<Id, RawLocal[]>();
+        const pushLocal = (id: Id, ot: OffsetType) => {
+            const next = { index: nextIdx[ot], offsetType: ot }
+            nextIdx[ot]++
+            rawLocals.set(id, (rawLocals.get(id) ?? []).concat([next]))
+        }
+
+        const usesLocals = new Set<Id>([
+            ...this._graph.blocks.flatMap(block => block.filter(n => n.tag === 'let').map(n => n.value)),
+            // params have the first block of locals assigned to them,
+            // fields always need a local allocated as swap space
+            ...this._graph.values.flatMap((node, idx) =>
+                ['param', 'extract', 'phi'].includes(node.tag) ? [idx] : [])
+        ])
+
+        for (const id of usesLocals) {
+            const node = this._graph.values[id]
+            for (const vt of valtypes(node.type)) {
+                if (node.tag === 'param') {
+                    pushLocal(id, 'params')
+                } else {
+                    switch (vt) {
+                        case valtype.i32:
+                            pushLocal(id, 'i32')
+                            break
+                        case valtype.f64:
+                            pushLocal(id, 'f64')
+                            break
+                    }
+                }
+            }
+        }
+
+        this._locals = new Map([...rawLocals.entries()]
+            .map(([id, rs]) => [id, rs.map(r => {
+                switch (r.offsetType) {
+                    case 'params':
+                        return r.index
+                    case 'i32':
+                        return nextIdx.params + r.index
+                    case 'f64':
+                        return nextIdx.params + nextIdx.i32 + r.index
+                }
+            })]))
+
+        return new Map([
+            [valtype.i32, nextIdx.i32],
+            [valtype.f64, nextIdx.f64]
+        ])
     }
     sp(): LogBytes {
         return [instr.global.get, ...globalidx(this._module.globals.sp.index)]
@@ -192,7 +248,7 @@ class Asm {
         return [instr.global.set, ...globalidx(this._module.globals.sp.index)]
     }
     drop(index: Id): LogBytes {
-        return this._graph.typeof(index).valtype().map(_ => instr.drop)
+        return valtypes(this._graph.typeof(index)).map(_ => instr.drop)
     }
     get(index: Id): LogBytes {
         return this._locals.get(index)!.flatMap(idx => [instr.local.get, ...localidx(idx)])
@@ -201,9 +257,10 @@ class Asm {
         return this._locals.get(index)!.toReversed().flatMap(idx => [instr.local.set, ...localidx(idx)])
     }
     extract(target: Id, idx: Id, field: number): LogBytes {
-        const fields = TupleType.unpackFields(this._graph.typeof(target))
+        const type = this._graph.typeof(target)
+        if (type.tag !== 'aggregate') todo()
         return [
-            ...[...fields.entries()].toReversed()
+            ...[...type.items.entries()].toReversed()
                 .flatMap(([i, _]) => i === field ? this.set(idx) : this.drop(idx)),
             ...this.get(idx),
         ]
@@ -214,8 +271,8 @@ class Asm {
             [valtype.f64, this._module.funcidx('memory', 'load f64:')],
         ])
         const out = []
-        for (const word of this._graph.typeof(index).words()) {
-            out.push(instr.call, ...fns.get(word.valtype()[0])!)
+        for (const vt of valtypes(this._graph.typeof(index))) {
+            out.push(instr.call, ...fns.get(vt)!)
         }
         out.push(instr.drop)
         return out;
@@ -228,10 +285,10 @@ class Asm {
         const t = this._graph.typeof(valueIndex);
         const out = [
             // move pointer to end of struct
-            instr.i32.const, ...i32(t.sizeof()), instr.i32.add,
+            instr.i32.const, ...i32(sizeof(t)), instr.i32.add,
         ]
-        for (const word of t.words()) {
-            out.push(instr.call, ...(fns.get(word.valtype()[0])!))
+        for (const vt of valtypes(t)) {
+            out.push(instr.call, ...(fns.get(vt)!))
         }
         out.push(instr.drop)
         return out;
@@ -257,6 +314,42 @@ class Asm {
     nodeArray(idxs: Id[]): LogBytes {
         return idxs.flatMap(idx => this.node(idx))
     }
+    blocktype(type: Type): number {
+        switch (type.tag) {
+            case 'primitive':
+                return type.valtype;
+            case 'funcref':
+            case 'ref':
+                return valtype.i32;
+            case 'aggregate':
+                if (type.items.length === 0) return blocktype.empty;
+
+                // I think used tuples need to be registered as functypes, like
+                // (1, 2) has functype [] -> [valtype.i32, valtype.i32]
+                // https://webassembly.github.io/spec/core/bikeshed/#block-types
+                todo('tuple block type')
+        }
+    }
+    const(type: Type, value: number): Bytes {
+        if (type.tag !== 'primitive') todo('non-primitive const')
+        switch (type.valtype) {
+            case valtype.i32:
+                return [instr.i32.const, ...i32(value)];
+            case valtype.f64:
+                return [instr.f64.const, ...f64(value)];
+            default:
+                unreachable()
+        }
+    }
+    focus(type: Type, index: number): number {
+        if (type.tag !== 'ref' || type.type.tag !== 'aggregate') todo()
+        let offset = 0
+        for (const [i, field] of type.type.items.entries()) {
+            if (i === index) return offset
+            offset += sizeof(field)
+        }
+        unreachable()
+    }
     node(idx: Id): LogBytes {
         const node = this._graph.getValue(idx);
         if (this.visited.has(idx)) return [`%${idx}`, ...this.get(idx)];
@@ -267,10 +360,7 @@ class Asm {
             case "phi":
                 return [`%${idx}`, ...this.get(idx)];
             case "const":
-                return [
-                    `${node.value}`,
-                    node.type.instr().const, ...node.type.bytes(node.value)
-                ]
+                return [`${node.value}`, ...this.const(node.type, node.value)]
             case "string":
                 return [
                     `"${node.value}"`,
@@ -278,7 +368,7 @@ class Asm {
                 ]
             case "alloca":
                 return [
-                    `alloca ${node.valueType.name()}`,
+                    `alloca ${typeLabel(node.valueType)}`,
                     ...this.sp(), refInstr.const, ...this.offset(idx), refInstr.add,
                 ]
             case 'op':
@@ -304,11 +394,11 @@ class Asm {
                 return [
                     `store`, ...this.node(node.value), '->',
                     ...this.node(node.ptr), ...this.store(node.value)]
-            case 'focus': {
-                const t = RefType.unwrap(this._graph.typeof(node.ptr)) as TupleType
+            case 'focus':
                 return [`focus`, ...this.node(node.ptr), `[${node.field}]`,
-                    instr.i32.const, ...i32(t.offsetAt(node.field)), instr.i32.add]
-            }
+                    instr.i32.const, ...i32(this.focus(this._graph.typeof(node.ptr), node.field)), instr.i32.add]
+            case 'index':
+                todo('index')
             case "do":
                 return [`{`, ...this.block(node.block), `}`]
             case "extract":
@@ -318,7 +408,7 @@ class Asm {
                 ]
             case "if":
                 return [
-                    `if`, ...this.node(node.cond), instr.if, node.type.blocktype(), `{\n`,
+                    `if`, ...this.node(node.cond), instr.if, this.blocktype(node.type), `{\n`,
                     ...this.block(node.then), `} else {\n`, instr.else,
                     ...this.block(node.else), `}`, instr.end,
                 ]
@@ -339,13 +429,13 @@ class Asm {
         for (const { tag, value } of block) {
             const nodeType = this._graph.typeof(value)
             const wasm = this.node(value)
-            if (nodeType.sizeof() === 0) {
+            if (sizeof(nodeType) === 0) {
                 out.push([...wasm, ';'])
             } else {
                 switch (tag) {
                     case 'let':
                         if (this.visit(value)) {
-                            out.push([`%${value} : ${nodeType.name()} =`, ...wasm, `;`, ...this.set(value)])
+                            out.push([`%${value} : ${typeLabel(nodeType)} =`, ...wasm, `;`, ...this.set(value)])
                         }
                         break
                     case 'drop':
@@ -358,7 +448,9 @@ class Asm {
         }
         return out.flat()
     }
-    func(localCounts: Map<number, number>, stackOffset: number): { bytes: Bytes, logBytes: LogBytes } {
+    _func(): { bytes: Bytes, logBytes: LogBytes } {
+        const localCounts = this.allocateLocals();
+        const stackOffset = this.allocateStackMemory()
         const logBytes = [
             ...(stackOffset ? [
                 ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.sub,
