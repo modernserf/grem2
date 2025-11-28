@@ -480,8 +480,74 @@ test('struct (IR)', () => {
             ir.push(ir.call('Point', 'manhattan distance:', [l, r], TYPES.int))
         })
     ])
-    mod.$state.print();
+    // mod.$state.print();
     assert.deepEqual(mod.main(123, 456), 0)
     assert.deepEqual(mod.main(0, 456), 123)
     assert.deepEqual(mod.main(0, 0), 123 + 456)
+})
+
+test('interface (IR)', () => {
+    const voidPtr = TYPES.ref(TYPES.void)
+    const debugFn = TYPES.funcref([voidPtr], TYPES.void)
+    const Debug = TYPES.tuple([debugFn]);
+    const { type: Foo } = defineStruct('Foo', [
+        { name: 'foo', type: TYPES.int },
+    ])
+    const { type: Bar } = defineStruct('Bar', [
+        { name: 'bar', type: TYPES.bool },
+        { name: 'baz', type: TYPES.string }
+    ])
+    const mod = compile([
+        IRGraphWriter.handler('Debug', 'log:', [voidPtr, TYPES.ref(Debug)], TYPES.void, (ir) => {
+            const value = ir.param(voidPtr)
+            const iface = ir.param(TYPES.ref(Debug))
+            const fn = ir.loadFocus(iface, 0, debugFn)
+            ir.push(ir.callRef([fn, value], [voidPtr], TYPES.void))
+        }),
+        IRGraphWriter.handler('Foo.Debug', 'log', [voidPtr], TYPES.void, (ir) => {
+            const self = ir.param(TYPES.ref(Foo))
+            const foo = ir.loadFocus(self, 0, TYPES.int)
+            ir.push(ir.call('native', 'log int:', [foo], TYPES.void))
+        }),
+        IRGraphWriter.handler('Bar.Debug', 'log', [voidPtr], TYPES.void, (ir) => {
+            const self = ir.param(TYPES.ref(Bar))
+            const bar = ir.loadFocus(self, 0, TYPES.bool)
+            const baz = ir.loadFocus(self, 1, TYPES.string)
+            ir.push(ir.if(bar, ir.withScope((ir) => {
+                ir.push(ir.call('native', 'log:', [ir.string("true")], TYPES.void))
+                return undefined
+            }), ir.withScope(ir => {
+                ir.push(ir.call('native', 'log:', [ir.string("false")], TYPES.void))
+                return undefined
+            }), TYPES.void))
+            ir.push(ir.call('native', 'log:', [baz], TYPES.void))
+        }),
+        IRGraphWriter.handler('main', 'main', [], TYPES.void, (ir) => {
+            // TODO: interface impls as static values
+            const fooDebugImpl = ir.let(ir.alloca(Debug))
+            ir.push(ir.store(fooDebugImpl, ir.tuple([
+                ir.funcRef('Foo.Debug', 'log', [voidPtr], TYPES.void),
+            ], Debug)))
+            const barDebugImpl = ir.let(ir.alloca(Debug))
+            ir.push(ir.store(barDebugImpl, ir.tuple([
+                ir.funcRef('Bar.Debug', 'log', [voidPtr], TYPES.void)
+            ], Debug)))
+
+            const aFoo = ir.let(ir.alloca(Foo))
+            ir.push(ir.store(aFoo, ir.tuple([
+                ir.const(123, TYPES.int)
+            ], Foo)))
+            const aBar = ir.let(ir.alloca(Bar))
+            ir.push(ir.store(aBar, ir.tuple([
+                ir.const(0, TYPES.bool),
+                ir.string("hello")
+            ], Bar)))
+
+            ir.push(ir.call('Debug', 'log:', [aFoo, fooDebugImpl], TYPES.void))
+            ir.push(ir.call('Debug', 'log:', [aBar, barDebugImpl], TYPES.void))
+        })
+    ])
+
+    mod.$state.print();
+    mod.main();
 })

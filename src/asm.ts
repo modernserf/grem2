@@ -90,8 +90,10 @@ export class ModuleAsm {
 
         const funcidx = this.imports.length + this.funcs.length;
         this.funcs.push({ typeidx })
-
-        this.exports.push({ tag: 'func', funcidx, name: selector })
+        // TODO
+        if (module === 'main') {
+            this.exports.push({ tag: 'func', funcidx, name: selector })
+        }
         this.addFunc(module, selector, funcidx)
     }
     compileHandler(graph: IRGraphReader) {
@@ -107,9 +109,9 @@ export class ModuleAsm {
         for (const { module, selector, handler } of xs) {
             this.defineHandler(module, selector, handler.paramTypes, handler.returnType)
         }
-        for (const { selector, graph } of xs) {
+        for (const { module, selector, graph } of xs) {
             const ls = this.compileHandler(graph)
-            logBytes.push(['func', selector, '{\n', ...ls, '\n}\n']);
+            logBytes.push([`func ${module}.${selector} {\n`, ...ls, '\n}\n']);
         };
         const bytes = module([
             typesec(
@@ -348,7 +350,7 @@ class Asm {
             if (i === index) return offset
             offset += sizeof(field)
         }
-        unreachable()
+        todo(`invalid index ${index} for type ${typeLabel(type)}`)
     }
     node(idx: Id): LogBytes {
         const node = this._graph.getValue(idx);
@@ -378,11 +380,11 @@ class Asm {
                 ]
             case "call":
                 return [
-                    `call ${node.selector} (`, ...this.nodeArray(node.args), `)`,
+                    `call ${node.module}.${node.selector} (`, ...this.nodeArray(node.args), `)`,
                     instr.call, ...this._module.funcidx(node.module, node.selector)
                 ]
             case 'funcRef':
-                return [`ref ${node.selector}`, ...this.funcIndirect(node.module, node.selector)]
+                return [`func ${node.module}.${node.selector}`, ...this.funcIndirect(node.module, node.selector)]
             case 'callRef':
                 return [
                     `call ref (`, ...this.nodeArray(node.args), `)`,

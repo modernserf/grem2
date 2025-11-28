@@ -125,6 +125,9 @@ export class IRGraphWriter extends IRGraph {
     focus(ptr: Id, field: number, type: Type) {
         return this.value({ tag: 'focus', ptr, field, type })
     }
+    loadFocus(ptr: Id, field: number, type: Type) {
+        return this.load(this.focus(ptr, field, TYPES.ref(type)), type)
+    }
     index(ptr: Id, index: Id) {
         return this.value({ tag: 'index', ptr, index, type: this.typeof(ptr) })
     }
