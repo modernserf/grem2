@@ -6,6 +6,7 @@ import {
     mem, memidx, memsec, memtype, module, mut, stringLiteralBytes, typeidx, typesec,
     blocktype, labelidx, tableidx, tablesec, table, tabletype, elemtype, elemsec, elem,
     f64,
+    int32ToBytes,
 } from "./wasm.ts"
 import type { IRGraphReader, IRHandler } from "./ir.ts";
 import { todo, unreachable } from "./error.ts";
@@ -50,13 +51,29 @@ export class ModuleAsm {
         },
         heap: {
             index: 1, valtype: valtype.i32, init: () => [
-                refInstr.const, ...i32(this.STRING_BASE), instr.end,
+                refInstr.const, ...i32(this.heapBase()), instr.end,
             ]
         },
     }
     codes: Bytes[] = [];
     stringData: number[] = []
     STRING_BASE = 0
+    implsBase() {
+        return this.STRING_BASE + this.stringData.length
+    }
+    heapBase() {
+        return this.implsBase() + this.implsData.length
+    }
+    impls = new Map<string, number>
+    implsData: Bytes = [];
+    addImpl(key: string, fns: { module: string, selector: string }[]) {
+        this.impls.set(key, this.implsData.length)
+        for (const fn of fns) {
+            const ptr = this.table.length;
+            this.table.push({ tag: 'funcref', funcidx: this.funcidxs.get(fn.module)!.get(fn.selector)! })
+            this.implsData.push(...int32ToBytes(ptr))
+        }
+    }
     funcidxs: Map<string, Map<string, number>> = new Map();
     addFunc(module: string, selector: string, funcidx: number) {
         const m = this.funcidxs.get(module) ?? new Map()
@@ -106,13 +123,23 @@ export class ModuleAsm {
     }
     compile(xs: IRHandler[]): { bytes: Bytes, logBytes: LogBytes } {
         const logBytes: Array<number | string>[] = [];
-        for (const { module, selector, handler } of xs) {
-            this.defineHandler(module, selector, handler.paramTypes, handler.returnType)
+        for (const x of xs) {
+            switch (x.tag) {
+                case 'handler':
+                    this.defineHandler(x.module, x.selector, x.paramTypes, x.returnType)
+                    break
+                case 'impl':
+                    this.addImpl(x.key, x.items)
+                    break
+            }
         }
-        for (const { module, selector, graph } of xs) {
-            const ls = this.compileHandler(graph)
-            logBytes.push([`func ${module}.${selector} {\n`, ...ls, '\n}\n']);
+        for (const x of xs) {
+            if (x.tag === 'handler') {
+                const ls = this.compileHandler(x.graph)
+                logBytes.push([`func ${x.module}.${x.selector} {\n`, ...ls, '\n}\n']);
+            }
         };
+
         const bytes = module([
             typesec(
                 this.types.map(t => {
@@ -131,7 +158,7 @@ export class ModuleAsm {
             tablesec(
                 [table(tabletype(elemtype.funcref, limits.min(64)))]
             ),
-            memsec([mem(memtype(limits.min(1)))]),
+            memsec([mem(memtype(limits.min(64)))]),
             globalsec(
                 Object.values(this.globals).map(g =>
                     global(globaltype(g.valtype, mut.var), g.init())
@@ -157,7 +184,8 @@ export class ModuleAsm {
                 this.codes.map(bytes => code(bytes))
             ),
             datasec([
-                data(memidx(0), [instr.i32.const, this.STRING_BASE, instr.end], this.stringData)
+                data(memidx(0), [instr.i32.const, ...i32(this.STRING_BASE), instr.end], this.stringData),
+                data(memidx(0), [instr.i32.const, ...i32(this.implsBase()), instr.end], this.implsData),
             ])
         ])
         return { bytes, logBytes: logBytes.flat() }
@@ -305,6 +333,9 @@ class Asm {
         this._module.types.push({ tag: 'func', paramTypes, returnType })
         return [instr.call_indirect, ...typeidx(t), ...tableidx(0)]
     }
+    impl(key: string) {
+        return [instr.i32.const, ...i32(this._module.implsBase() + this._module.impls.get(key)!)]
+    }
     offset(index: Id): LogBytes {
         return i32(this._offsets.get(index)!)
     }
@@ -385,6 +416,8 @@ class Asm {
                 ]
             case 'funcRef':
                 return [`func ${node.module}.${node.selector}`, ...this.funcIndirect(node.module, node.selector)]
+            case 'impl':
+                return [`impl ${node.key}`, ...this.impl(node.key)]
             case 'callRef':
                 return [
                     `call ref (`, ...this.nodeArray(node.args), `)`,

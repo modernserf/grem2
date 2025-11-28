@@ -64,8 +64,9 @@ export class ModuleCompiler {
             switch (decl.tag) {
                 case 'on': {
                     const handler = this.getHandler(name, decl.selector)
+                    const { paramTypes, returnType } = handler;
                     const graph = HandlerCompiler.compile(this, handler, decl.params, decl.body)
-                    out.push({ module: name, selector: decl.selector, handler, graph })
+                    out.push({ tag: 'handler', module: name, selector: decl.selector, paramTypes, returnType, graph })
 
                 }
             }

@@ -509,6 +509,7 @@ test('interface (IR)', () => {
             const foo = ir.loadFocus(self, 0, TYPES.int)
             ir.push(ir.call('native', 'log int:', [foo], TYPES.void))
         }),
+        { tag: 'impl', key: 'Foo.Debug', items: [{ module: 'Foo.Debug', selector: 'log' }] },
         IRGraphWriter.handler('Bar.Debug', 'log', [voidPtr], TYPES.void, (ir) => {
             const self = ir.param(TYPES.ref(Bar))
             const bar = ir.loadFocus(self, 0, TYPES.bool)
@@ -522,17 +523,8 @@ test('interface (IR)', () => {
             }), TYPES.void))
             ir.push(ir.call('native', 'log:', [baz], TYPES.void))
         }),
+        { tag: 'impl', key: 'Bar.Debug', items: [{ module: 'Bar.Debug', selector: 'log' }] },
         IRGraphWriter.handler('main', 'main', [], TYPES.void, (ir) => {
-            // TODO: interface impls as static values
-            const fooDebugImpl = ir.let(ir.alloca(Debug))
-            ir.push(ir.store(fooDebugImpl, ir.tuple([
-                ir.funcRef('Foo.Debug', 'log', [voidPtr], TYPES.void),
-            ], Debug)))
-            const barDebugImpl = ir.let(ir.alloca(Debug))
-            ir.push(ir.store(barDebugImpl, ir.tuple([
-                ir.funcRef('Bar.Debug', 'log', [voidPtr], TYPES.void)
-            ], Debug)))
-
             const aFoo = ir.let(ir.alloca(Foo))
             ir.push(ir.store(aFoo, ir.tuple([
                 ir.const(123, TYPES.int)
@@ -543,8 +535,8 @@ test('interface (IR)', () => {
                 ir.string("hello")
             ], Bar)))
 
-            ir.push(ir.call('Debug', 'log:', [aFoo, fooDebugImpl], TYPES.void))
-            ir.push(ir.call('Debug', 'log:', [aBar, barDebugImpl], TYPES.void))
+            ir.push(ir.call('Debug', 'log:', [aFoo, ir.impl('Foo.Debug', Debug)], TYPES.void))
+            ir.push(ir.call('Debug', 'log:', [aBar, ir.impl('Bar.Debug', Debug)], TYPES.void))
         })
     ])
 

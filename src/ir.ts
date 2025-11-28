@@ -2,7 +2,10 @@ import { err, expected, todo, unreachable } from "./error.ts"
 import { check, TYPES } from "./type.ts"
 import type { Type } from "./type.ts"
 
-export type IRHandler = { module: string, selector: string, handler: any, graph: IRGraphReader }
+// TODO: IRDecl = Handler | InterfaceImpl | (other things needing static allocation)
+export type IRHandler =
+    | { tag: 'handler', module: string, selector: string, paramTypes: Type[], returnType: Type, graph: IRGraphReader }
+    | { tag: 'impl', key: string, items: { module: string, selector: string }[] }
 
 type Id = number
 type BlockId = number
@@ -17,6 +20,7 @@ type IRValueOf<T> = { type: Type } & (
     | { tag: 'op', selector?: string, args: T[], instr: Bytes }
     | { tag: 'funcRef', module: string, selector: string }
     | { tag: 'callRef', target: T, args: T[], paramTypes: Type[] }
+    | { tag: 'impl', key: string }
     | { tag: 'alloca', valueType: Type }
     | { tag: 'load', ptr: T }
     | { tag: 'store', ptr: T, value: T }
@@ -56,6 +60,7 @@ export class IRGraph {
             case "phi":
             case "while":
             case "funcRef":
+            case 'impl':
                 return fn(node, node, idx)
             case "tuple":
                 return fn(node, { ...node, items: node.items.map(idx => this.mapIR(idx, fn)) }, idx)
@@ -99,8 +104,8 @@ export class IRGraphWriter extends IRGraph {
         builder(ir);
         ir.endScope()
         return {
-            module, selector, graph: ir.toReader(),
-            handler: { tag: 'func', module, selector, paramTypes, returnType },
+            tag: 'handler', module, selector, graph: ir.toReader(),
+            paramTypes, returnType,
         }
     }
     toReader() {
@@ -139,6 +144,9 @@ export class IRGraphWriter extends IRGraph {
     }
     callRef([target, ...args]: Id[], paramTypes: Type[], returnType: Type) {
         return this.value({ tag: 'callRef', target, args, paramTypes, type: returnType })
+    }
+    impl(key: string, type: Type) {
+        return this.value({ tag: 'impl', key, type })
     }
     op(selector: string, args: Id[], type: Type, instr: Bytes) {
         return this.value({ tag: 'op', selector, args, type, instr })
@@ -199,6 +207,7 @@ export class IRGraphWriter extends IRGraph {
             case "phi":
             case "while":
             case "funcRef":
+            case 'impl':
                 return node
             case "tuple":
                 return { ...node, items: node.items.map(change) }
