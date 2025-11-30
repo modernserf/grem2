@@ -386,7 +386,7 @@ test.skip('func ref', () => {
 test('func ref (IR only)', () => {
     const mod = compile([
         IRGraphWriter.handler('main', 'foo', [], TYPES.int, (ir) => {
-            ir.push(ir.const(123, TYPES.int))
+            ir.push(ir.int(123))
         }),
         IRGraphWriter.handler('main', 'main', [], TYPES.int, (ir) => {
             const a = ir.let(ir.funcRef("main", "foo", [], TYPES.int))
@@ -419,14 +419,14 @@ test('closures (IR)', () => {
             // treat ref to tuple as ref to first item
             const asFp = ir.op('cast:', [closure], TYPES.ref(TYPES.funcref([], TYPES.int)), [])
             const fptr = ir.let(ir.load(asFp, TYPES.funcref([], TYPES.int)))
-            const val = ir.const(123, TYPES.int)
+            const val = ir.int(123)
             ir.push(ir.callRef([fptr, closure, val], [voidPtr, TYPES.int], TYPES.int))
         }),
         IRGraphWriter.handler('main', 'main', [], TYPES.int, (ir) => {
             const ptr = ir.let(ir.alloca(ct))
             ir.push(ir.store(ptr, ir.tuple([
                 ir.funcRef('main', '{closure}:', [voidPtr, TYPES.int], TYPES.int),
-                ir.const(10, TYPES.int)
+                ir.int(10)
             ])))
             ir.push(ir.call('main', 'apply:', [ir.op('cast:', [ptr], voidPtr, [])], TYPES.int))
         })
@@ -450,7 +450,7 @@ test('struct (IR)', () => {
     const mod = compile([
         IRGraphWriter.handler('main', 'abs:', [TYPES.int], TYPES.int, (ir) => {
             const x = ir.param(TYPES.int);
-            const zero = ir.const(0, TYPES.int)
+            const zero = ir.int(0)
 
             ir.push(ir.if(
                 ir.op('<:', [x, zero], TYPES.int, [instr.i32.lt_s]),
@@ -473,7 +473,7 @@ test('struct (IR)', () => {
             const x = ir.param(TYPES.int)
             const y = ir.param(TYPES.int)
             const l = ir.let(ir.alloca(Point))
-            ir.push(ir.store(l, ir.tuple([ir.const(123, TYPES.int), ir.const(456, TYPES.int)], Point)))
+            ir.push(ir.store(l, ir.tuple([ir.int(123), ir.int(456)], Point)))
             const r = ir.let(ir.alloca(Point))
             ir.push(ir.store(r, ir.tuple([x, y], Point)))
 
@@ -527,7 +527,7 @@ test('interface (IR)', () => {
         IRGraphWriter.handler('main', 'main', [], TYPES.void, (ir) => {
             const aFoo = ir.let(ir.alloca(Foo))
             ir.push(ir.store(aFoo, ir.tuple([
-                ir.const(123, TYPES.int)
+                ir.int(123)
             ], Foo)))
             const aBar = ir.let(ir.alloca(Bar))
             ir.push(ir.store(aBar, ir.tuple([
@@ -540,6 +540,74 @@ test('interface (IR)', () => {
         })
     ])
 
-    mod.$state.print();
     mod.main();
+})
+
+test('array (IR)', () => {
+    const anyIntArr = TYPES.array(TYPES.int, 0)
+    const Vec = TYPES.tuple([TYPES.int, TYPES.ref(anyIntArr)])
+    const mod = compile([
+        IRGraphWriter.handler('main', 'sum:from index:with state:', [Vec, TYPES.int, TYPES.int], TYPES.int, (ir) => {
+            const arr = ir.param(Vec)
+            const index = ir.param(TYPES.int)
+            const state = ir.param(TYPES.int)
+            const length = ir.let(ir.extract(arr, 0, TYPES.int))
+            const ptr = ir.let(ir.extract(arr, 1, TYPES.ref(anyIntArr)))
+            ir.push(ir.if(
+                ir.op('==:', [index, length], TYPES.bool, [instr.i32.eq]),
+                ir.withScope(ir => {
+                    return ir.push(state)
+                }), ir.withScope(ir => {
+                    const value = ir.load(ir.index(ptr, index, TYPES.ref(TYPES.int)), TYPES.int)
+                    return ir.push(ir.call('main', 'sum:from index:with state:', [
+                        arr,
+                        ir.op('+:', [index, ir.int(1)], TYPES.int, [instr.i32.add]),
+                        ir.op('+:', [state, value], TYPES.int, [instr.i32.add]),
+                    ], TYPES.int))
+                }), TYPES.int))
+        }),
+        IRGraphWriter.handler('main', 'sum:', [Vec], TYPES.int, (ir) => {
+            const arr = ir.param(Vec)
+            ir.push(ir.call('main', 'sum:from index:with state:',
+                [arr, ir.int(0), ir.int(0)],
+                TYPES.int))
+        }),
+        IRGraphWriter.handler('main', 'sum loop:', [Vec], TYPES.int, (ir) => {
+            const arr = ir.param(Vec)
+            const length = ir.let(ir.extract(arr, 0, TYPES.int))
+            const ptr = ir.let(ir.extract(arr, 1, TYPES.ref(anyIntArr)))
+            const sum = ir.phi(TYPES.int)
+            const index = ir.phi(TYPES.int)
+            ir.push(ir.phiResolve(sum, 0, ir.int(0)));
+            ir.push(ir.phiResolve(index, 0, ir.int(0)));
+            ir.push(ir.while(ir.beforeWhile(), ir.withScope((ir) => {
+                return ir.push(ir.op('<:', [index, length], TYPES.bool, [instr.i32.lt_s]));
+            }), ir.withScope((ir) => {
+                const value = ir.load(ir.index(ptr, index, TYPES.ref(TYPES.int)), TYPES.int);
+                ir.push(ir.phiResolve(sum, 2, ir.op('+:', [sum, value], TYPES.int, [instr.i32.add])));
+                ir.push(ir.phiResolve(index, 2, ir.op('+:', [index, ir.int(1)], TYPES.int, [instr.i32.add])));
+                return undefined
+            })))
+            ir.push(sum)
+        }),
+        IRGraphWriter.handler('main', 'main', [], TYPES.tuple([TYPES.int, TYPES.int]), (ir) => {
+            const arr4 = TYPES.array(TYPES.int, 4)
+            const arr = ir.let(ir.alloca(arr4))
+            ir.push(ir.store(arr, ir.tuple([
+                ir.int(10),
+                ir.int(20),
+                ir.int(30),
+                ir.int(40),
+            ], arr4)))
+            const vec = ir.let(ir.tuple([ir.int(4), arr,]))
+
+            ir.push(ir.tuple([
+                ir.call('main', 'sum:', [vec], TYPES.int),
+                ir.call('main', 'sum loop:', [vec], TYPES.int),
+            ]));
+        })
+    ])
+
+    mod.$state.print()
+    assert.deepEqual(mod.main(), [100, 100])
 })

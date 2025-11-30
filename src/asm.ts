@@ -360,7 +360,9 @@ class Asm {
                 // I think used tuples need to be registered as functypes, like
                 // (1, 2) has functype [] -> [valtype.i32, valtype.i32]
                 // https://webassembly.github.io/spec/core/bikeshed/#block-types
-                todo('tuple block type')
+                todo('tuple blocktype')
+            case 'array':
+                todo('array blocktype')
         }
     }
     const(type: Type, value: number): Bytes {
@@ -382,6 +384,10 @@ class Asm {
             offset += sizeof(field)
         }
         todo(`invalid index ${index} for type ${typeLabel(type)}`)
+    }
+    index(type: Type): Bytes {
+        if (type.tag !== 'ref') todo()
+        return [instr.i32.const, ...i32(sizeof(type.type)), instr.i32.mul, instr.i32.add]
     }
     node(idx: Id): LogBytes {
         const node = this._graph.getValue(idx);
@@ -433,7 +439,10 @@ class Asm {
                 return [`focus`, ...this.node(node.ptr), `[${node.field}]`,
                     instr.i32.const, ...i32(this.focus(this._graph.typeof(node.ptr), node.field)), instr.i32.add]
             case 'index':
-                todo('index')
+                return [
+                    `index`, ...this.node(node.ptr), `[`, ...this.node(node.index), `]`,
+                    ...this.index(node.type),
+                ]
             case "do":
                 return [`{`, ...this.block(node.block), `}`]
             case "extract":
@@ -483,19 +492,25 @@ class Asm {
         }
         return out.flat()
     }
+    prologue(stackOffset: number): LogBytes {
+        return stackOffset ? [
+            ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.sub,
+            ...this.spSet()
+        ] : []
+    }
+    epilogue(stackOffset: number): LogBytes {
+        return stackOffset ? [
+            ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.add,
+            ...this.spSet(),
+        ] : []
+    }
     _func(): { bytes: Bytes, logBytes: LogBytes } {
-        const localCounts = this.allocateLocals();
+        const localCounts = this.allocateLocals()
         const stackOffset = this.allocateStackMemory()
         const logBytes = [
-            ...(stackOffset ? [
-                ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.sub,
-                ...this.spSet()
-            ] : []),
+            ...this.prologue(stackOffset),
             ...this.block(0),
-            ...(stackOffset ? [
-                ...this.sp(), refInstr.const, ...i32(stackOffset), refInstr.add,
-                ...this.spSet(),
-            ] : []),
+            ...this.epilogue(stackOffset),
             instr.end,
         ]
         const bytes = func(

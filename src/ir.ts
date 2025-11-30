@@ -11,20 +11,32 @@ type Id = number
 type BlockId = number
 type Bytes = number[]
 type IRValueOf<T> = { type: Type } & (
+    // value: [] -> [value]
     | { tag: 'const', value: number }
+    // string: [] -> [ref string]
     | { tag: 'string', value: string }
+    // : [] -> [param]
     | { tag: 'param' }
+    // [x y z] -> [(x y z)]
     | { tag: 'tuple', items: T[] }
+    // 1: [foo bar baz] ->  [bar]
     | { tag: 'extract', target: T, field: number }
+
     | { tag: 'call', module: string, selector: string, args: T[] }
     | { tag: 'op', selector?: string, args: T[], instr: Bytes }
     | { tag: 'funcRef', module: string, selector: string }
     | { tag: 'callRef', target: T, args: T[], paramTypes: Type[] }
+    // Foo.Interface: [] -> [ref Foo.Interface]
     | { tag: 'impl', key: string }
+    // int: [] -> [ref int]
     | { tag: 'alloca', valueType: Type }
+    // : [ref int] -> [int]
     | { tag: 'load', ptr: T }
+    // : [ref int 3] -> []
     | { tag: 'store', ptr: T, value: T }
+    // 1: [ref (int, float)] -> [ref float]
     | { tag: 'focus', ptr: T, field: number }
+    // : [ref [int; 4] 2] -> [ref int] 
     | { tag: 'index', ptr: T, index: T }
     | { tag: 'do', block: BlockId }
     | { tag: 'if', cond: T, then: BlockId, else: BlockId }
@@ -114,6 +126,9 @@ export class IRGraphWriter extends IRGraph {
     const(value: number, type: Type) {
         return this.value({ tag: 'const', value, type })
     }
+    int(number: number) {
+        return this.const(number, TYPES.int)
+    }
     string(value: string) {
         return this.value({ tag: 'string', value, type: TYPES.string })
     }
@@ -133,8 +148,8 @@ export class IRGraphWriter extends IRGraph {
     loadFocus(ptr: Id, field: number, type: Type) {
         return this.load(this.focus(ptr, field, TYPES.ref(type)), type)
     }
-    index(ptr: Id, index: Id) {
-        return this.value({ tag: 'index', ptr, index, type: this.typeof(ptr) })
+    index(ptr: Id, index: Id, type: Type) {
+        return this.value({ tag: 'index', ptr, index, type })
     }
     call(module: string, selector: string, args: Id[], type: Type) {
         return this.value({ tag: 'call', module, selector, args, type })

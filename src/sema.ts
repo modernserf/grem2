@@ -94,8 +94,7 @@ type CallTarget =
     | { tag: 'identifier', name: string, expr: Id }
     | { tag: 'type', type: Type }
     | { tag: 'module', name: string, module: IModule }
-type CallHandler =
-    | Handler
+
 
 class HandlerCompiler {
     module: ModuleCompiler;
@@ -125,7 +124,7 @@ class HandlerCompiler {
         } catch (e) { }
         return { tag: 'expr', expr: this.expr(target) }
     }
-    exprHandler(t: Type, selector: string): CallHandler {
+    exprHandler(t: Type, selector: string): Handler {
         switch (t.tag) {
             case 'primitive':
                 switch (t.id) {
@@ -159,9 +158,11 @@ class HandlerCompiler {
                 // TODO: handle multiple args
                 if (selector !== 'call') unknown('handler', selector)
                 return { tag: 'funcRef', paramTypes: t.paramTypes, returnType: t.returnType }
+            case 'array':
+                todo()
         }
     }
-    callHandler(target: CallTarget, selector: string, args: Id[]): CallHandler {
+    callHandler(target: CallTarget, selector: string, args: Id[]): Handler {
         switch (target.tag) {
             case "module":
                 return target.module.handlers.get(selector) ?? unknown('handler', selector)
