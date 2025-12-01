@@ -687,3 +687,34 @@ test('enums (IR)', () => {
     mod.$state.print()
     assert.deepEqual(mod.main(), 60)
 })
+
+test('string comparison', () => {
+    const mod = compile(`
+        module main: 
+        
+        on {main}:
+            let a := "foo" 
+            test{assert: a == a}
+            test{assert: a == "foo"}
+            test{assert: "foo" != "food"}
+            test{assert: "foo" != "fo"}
+    `)
+    mod.main()
+})
+
+test('reflection (IR)', () => {
+    const mod = compile([
+        IRGraphWriter.handler('main', 'foo', [], TYPES.int, (ir) => {
+            ir.push(ir.int(123))
+        }),
+        IRGraphWriter.handler('main', 'main', [], TYPES.int, (ir) => {
+            const fn = ir.let(ir.call('reflect', "module:selector:", [
+                ir.string('main'),
+                ir.string('foo')
+            ], TYPES.funcref([], TYPES.int)))
+
+            ir.push(ir.callRef([fn], [], TYPES.int))
+        })
+    ])
+    assert.deepEqual(mod.main(), 123)
+})

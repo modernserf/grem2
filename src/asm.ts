@@ -54,12 +54,38 @@ export class ModuleAsm {
                 refInstr.const, ...i32(this.heapBase()), instr.end,
             ]
         },
+        funcsBase: {
+            index: 2, valtype: valtype.i32, init: () => [
+                refInstr.const, ...i32(this.funcsBase()), instr.end,
+            ]
+        },
+        implsBase: {
+            index: 3, valtype: valtype.i32, init: () => [
+                refInstr.const, ...i32(this.implsBase()), instr.end,
+            ]
+        }
     }
     codes: Bytes[] = [];
     stringData: number[] = []
     STRING_BASE = 4
-    implsBase() {
+    funcData: Bytes = []
+    funcidxs: Map<string, Map<string, number>> = new Map();
+    addFunc(module: string, selector: string, funcidx: number) {
+        const m = this.funcidxs.get(module) ?? new Map()
+        m.set(selector, funcidx)
+        this.funcidxs.set(module, m)
+        // add func 
+        const mod = this.internString(module)
+        const sel = this.internString(selector)
+        const fp = this.table.length;
+        this.table.push({ tag: 'funcref', funcidx })
+        this.funcData.push(...int32ToBytes(mod), ...int32ToBytes(sel), ...int32ToBytes(fp), 0, 0, 0, 0)
+    }
+    funcsBase() {
         return this.STRING_BASE + this.stringData.length
+    }
+    implsBase() {
+        return this.funcsBase() + this.funcData.length
     }
     heapBase() {
         return this.implsBase() + this.implsData.length
@@ -73,12 +99,6 @@ export class ModuleAsm {
             this.table.push({ tag: 'funcref', funcidx: this.funcidxs.get(fn.module)!.get(fn.selector)! })
             this.implsData.push(...int32ToBytes(ptr))
         }
-    }
-    funcidxs: Map<string, Map<string, number>> = new Map();
-    addFunc(module: string, selector: string, funcidx: number) {
-        const m = this.funcidxs.get(module) ?? new Map()
-        m.set(selector, funcidx)
-        this.funcidxs.set(module, m)
     }
     internString(s: string): number {
         const ptr = this.stringData.length + this.STRING_BASE;
@@ -185,6 +205,7 @@ export class ModuleAsm {
             ),
             datasec([
                 data(memidx(0), [instr.i32.const, ...i32(this.STRING_BASE), instr.end], this.stringData),
+                data(memidx(0), [instr.i32.const, ...i32(this.funcsBase()), instr.end], this.funcData),
                 data(memidx(0), [instr.i32.const, ...i32(this.implsBase()), instr.end], this.implsData),
             ])
         ])

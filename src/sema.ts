@@ -26,6 +26,8 @@ export class ModuleCompiler {
         ['native', { handlers: new Map(), types: new Map() }],
         ['memory', { handlers: new Map(), types: new Map() }],
         ['test', { handlers: new Map(), types: new Map() }],
+        ['string', { handlers: new Map(), types: new Map() }],
+        ['reflect', { handlers: new Map(), types: new Map() }],
     ]);
     types = new Map([
         ['void', TYPES.void],
@@ -145,6 +147,18 @@ class HandlerCompiler {
             case 'ref': {
                 if (selector === 'deref') return { tag: 'load', paramTypes: [t], returnType: t.type }
                 if (selector === 'deref:') return { tag: 'store', paramTypes: [t, t.type], returnType: TYPES.void }
+                if (selector === '==:' && t.type.tag === 'aggregate' && t.type.id === 'string') {
+                    return {
+                        tag: 'func', module: 'string', selector: '==:',
+                        paramTypes: [t, t], returnType: TYPES.bool
+                    }
+                }
+                if (selector === '!=:' && t.type.tag === 'aggregate' && t.type.id === 'string') {
+                    return {
+                        tag: 'func', module: 'string', selector: '!=:',
+                        paramTypes: [t, t], returnType: TYPES.bool
+                    }
+                }
                 const refHandler = this.exprHandler(t.type, selector) ?? unknown('handler', selector)
                 if (refHandler.tag === 'extract') {
                     return {

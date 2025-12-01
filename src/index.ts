@@ -1,6 +1,6 @@
 import { parse } from "./parse.ts";
 import { type Module as ASTModule } from "./ast.ts"
-import { blocktype, instr, waferStringToJS, type Bytes, func, memarg, i32 } from './wasm.ts';
+import { blocktype, instr, waferStringToJS, type Bytes, func, memarg, i32, locals, valtype, labelidx, memidx } from './wasm.ts';
 import { unknown } from "./error.ts";
 import { TYPES, type Type } from "./type.ts";
 import { ModuleAsm } from "./asm.ts";
@@ -107,6 +107,116 @@ const utils: Record<string, Record<string, { paramTypes: Type[], returnType: Typ
                     instr.global.get, ...heap,
                     instr.global.get, ...heap, instr.local.get, 0, instr.i32.add,
                     instr.global.set, ...heap,
+                    instr.end,
+                ])
+            }
+        }
+    },
+    string: {
+        "==:": {
+            paramTypes: [TYPES.string, TYPES.string],
+            returnType: TYPES.bool,
+            code: () => {
+                const l = [instr.local.get, 0]
+                const r = [instr.local.get, 1]
+                const i = [instr.local.get, 2]
+                const length = [instr.local.get, 3]
+                const t = [instr.i32.const, 1]
+                const f = [instr.i32.const, 0]
+
+                return func([locals(2, valtype.i32)], [
+                    // check reference equality
+                    ...l, ...r,
+                    instr.i32.eq, instr.if, blocktype.empty, ...t, instr.return, instr.end,
+                    // init index & length (in bytes)
+                    instr.i32.const, 0, instr.local.set, i[1],
+                    ...l, instr.i32.load, ...memarg(0, 0), instr.i32.const, 2, instr.i32.shl, instr.local.set, length[1],
+                    // loop over strings (starting with length)
+                    instr.loop, blocktype.empty,
+                        // compare chars
+                    /**/...l, ...i, instr.i32.add, instr.i32.load, ...memarg(0, 0),
+                    /**/...r, ...i, instr.i32.add, instr.i32.load, ...memarg(0, 0),
+                    /**/instr.i32.sub, instr.if, blocktype.empty, ...f, instr.return, instr.end,
+                        // check end of strings
+                    /**/...i, ...length,
+                    /**/instr.i32.eq, instr.if, blocktype.empty, ...t, instr.return, instr.end,
+                        // increment index
+                    /**/...i, instr.i32.const, 4, instr.i32.add, instr.local.set, i[1],
+                    instr.br, ...labelidx(0),
+                    instr.end,
+                    instr.unreachable,
+                    instr.end,
+                ])
+            }
+        },
+        "!=:": {
+            paramTypes: [TYPES.string, TYPES.string],
+            returnType: TYPES.bool,
+            code: (asm: ModuleAsm) => {
+                return func([], [
+                    instr.local.get, 0, instr.local.get, 1,
+                    instr.call, ...asm.funcidx('string', '==:'), instr.i32.eq_z,
+                    instr.end
+                ])
+            }
+        },
+        hash: {
+            paramTypes: [TYPES.string],
+            returnType: TYPES.int,
+            code: () => {
+                const str = [instr.local.get, 0]
+                const hash = [instr.local.get, 1]
+                const i = [instr.local.get, 2]
+                const length = [instr.local.get, 3]
+                return func([locals(3, valtype.i32)], [
+                    // TODO: does this need to be u32?
+                    instr.i32.const, ...i32(-2128831035), instr.local.set, hash[1],
+                    instr.i32.const, 0, instr.local.set, i[1],
+                    ...str, instr.i32.load, ...memarg(0, 0), instr.i32.const, 2, instr.i32.shl, instr.local.set, length[1],
+                    instr.loop, blocktype.empty,
+                    // update hash
+                    ...hash,
+                    ...str, ...i, instr.i32.add, instr.i32.load, ...memarg(0, 0), instr.i32.xor,
+                    instr.i32.const, ...i32(16777619), instr.i32.mul,
+                    instr.local.set, hash[1],
+                    // check end
+                    ...i, ...length, instr.i32.eq, instr.if, blocktype.empty, instr.br, ...labelidx(1), instr.end,
+                    // update counter
+                    ...i, instr.i32.const, 4, instr.i32.add, instr.local.set, i[1],
+                    instr.br, ...labelidx(0),
+                    instr.end,
+                    ...hash,
+                    instr.end,
+                ])
+            }
+        }
+    },
+    reflect: {
+        'module:selector:': {
+            paramTypes: [TYPES.string, TYPES.string],
+            returnType: TYPES.funcref([], TYPES.void),
+            code: (asm: ModuleAsm) => {
+                const mod = [instr.local.get, 0]
+                const sel = [instr.local.get, 1]
+                const ptr = [instr.local.get, 2]
+                const end = [instr.local.get, 3]
+                return func([locals(2, valtype.i32)], [
+                    instr.global.get, ...i32(asm.globals.funcsBase.index), instr.local.set, ptr[1],
+                    instr.global.get, ...i32(asm.globals.implsBase.index), instr.local.set, end[1],
+                    instr.loop, blocktype.empty,
+                        // compare mod & selector at ptr
+                /**/    ...mod, ...ptr, instr.i32.load, ...memarg(0, 0),
+                /**/    instr.call, ...asm.funcidx('string', '==:'), instr.if, blocktype.empty,
+                /**/        ...sel, ...ptr, instr.i32.load, ...memarg(0, 4),
+                /**/        instr.call, ...asm.funcidx('string', '==:'), instr.if, blocktype.empty,
+                /**/            ...ptr, instr.i32.load, ...memarg(0, 8), instr.return,
+                /**/        instr.end,
+                /**/    instr.end,
+                        // advance ptr
+                /**/    ...ptr, instr.i32.const, ...i32(16), instr.i32.add, instr.local.tee, ptr[1],
+                /**/    ...end, instr.i32.lt_s, instr.if, blocktype.empty, instr.br, ...labelidx(1), instr.end,
+                    instr.end,
+                    instr.call, ...asm.funcidx('native', 'panic'), instr.unreachable,
                     instr.end,
                 ])
             }

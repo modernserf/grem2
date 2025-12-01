@@ -24,7 +24,7 @@ export const TYPES = (() => {
     }
     return {
         ...TYPES,
-        string: TYPES.ref(TYPES.array(TYPES.int, 0))
+        string: TYPES.ref({ tag: 'aggregate', items: [TYPES.int, TYPES.array(TYPES.int, 0)], id: 'string' })
     }
 })()
 
