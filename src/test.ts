@@ -6,6 +6,7 @@ import { IRGraphWriter } from "./ir.ts";
 import { compile } from './index.ts';
 import { defineEnum, defineStruct, sizeof, type Type, TYPES } from "./type.ts";
 import { instr } from "./wasm.ts";
+import { day1 } from "./aoc1.ts";
 
 test('constants', () => {
     const mod = compile(`
@@ -608,7 +609,7 @@ test('array (IR)', () => {
         })
     ])
 
-    mod.$state.print()
+    // mod.$state.print()
     assert.deepEqual(mod.main(), [100, 100])
 })
 
@@ -684,7 +685,7 @@ test('enums (IR)', () => {
         })
     ])
 
-    mod.$state.print()
+    // mod.$state.print()
     assert.deepEqual(mod.main(), 60)
 })
 
@@ -717,4 +718,147 @@ test('reflection (IR)', () => {
         })
     ])
     assert.deepEqual(mod.main(), 123)
+})
+
+test('aoc 2025 day 1', () => {
+    const eq = (ir: IRGraphWriter, l: number, r: number) => ir.op('==:', [l, r], TYPES.bool, [instr.i32.eq]);
+    const lte = (ir: IRGraphWriter, l: number, r: number) => ir.op('<:', [l, r], TYPES.bool, [instr.i32.le_s]);
+    const gte = (ir: IRGraphWriter, l: number, r: number) => ir.op('>=:', [l, r], TYPES.bool, [instr.i32.ge_s]);
+    const add = (ir: IRGraphWriter, l: number, r: number) => ir.op('+:', [l, r], TYPES.int, [instr.i32.add]);
+    const sub = (ir: IRGraphWriter, l: number, r: number) => ir.op('-:', [l, r], TYPES.int, [instr.i32.sub]);
+    const mul = (ir: IRGraphWriter, l: number, r: number) => ir.op('*:', [l, r], TYPES.int, [instr.i32.mul]);
+    const rem = (ir: IRGraphWriter, l: number, r: number) => ir.op('rem:', [l, r], TYPES.int, [instr.i32.rem_s]);
+    const div = (ir: IRGraphWriter, l: number, r: number) => ir.op('/:', [l, r], TYPES.int, [instr.i32.div_s]);
+
+    const mod = compile([
+        // L = -1, R = 1, eof = 0
+        IRGraphWriter.handler('main', 'direction', [], TYPES.int, (ir) => {
+            const ch = ir.let(ir.call('native', 'get char', [], TYPES.int))
+            const L = ir.int(76)
+            const R = ir.int(82)
+            ir.push(ir.if(
+                eq(ir, ch, L),
+                ir.withScope((ir) => ir.push(ir.int(-1))),
+                ir.withScope(ir => ir.push(ir.if(
+                    eq(ir, ch, R),
+                    ir.withScope((ir) => ir.push(ir.int(1))),
+                    ir.withScope((ir) => ir.push(ir.int(0))),
+                    TYPES.int,
+                ))),
+                TYPES.int
+            ))
+        }),
+        IRGraphWriter.handler('main', 'number with state:', [TYPES.int], TYPES.int, (ir) => {
+            const sum = ir.param(TYPES.int)
+            const digitOffset = ir.int(48)
+            const nl = ir.int(10)
+            const ch = ir.let(ir.call('native', 'get char', [], TYPES.int))
+            ir.push(ir.if(
+                eq(ir, ch, nl),
+                ir.withScope((ir) => ir.push(sum)),
+                ir.withScope((ir) => {
+                    const next = add(ir,
+                        mul(ir, sum, ir.int(10)),
+                        sub(ir, ch, digitOffset)
+                    )
+                    return ir.push(ir.call('main', 'number with state:', [next], TYPES.int))
+                }),
+                TYPES.int
+            ))
+        }),
+        IRGraphWriter.handler('main', 'number', [], TYPES.int, (ir) => {
+            ir.push(ir.call('main', 'number with state:', [ir.int(0)], TYPES.int))
+        }),
+        IRGraphWriter.handler('main', 'from:zeroes crossed:', [TYPES.int, TYPES.int], TYPES.int, (ir) => {
+            const before = ir.param(TYPES.int)
+            const pos = ir.param(TYPES.int)
+            const zeroOffset = ir.let(ir.if(
+                eq(ir, before, ir.int(0)),
+                ir.withScope((ir) => ir.push(ir.int(0))),
+                ir.withScope((ir) => ir.push(ir.int(1))),
+                TYPES.int
+            ));
+
+            ir.push(ir.if(
+                lte(ir, pos, ir.int(0)),
+                ir.withScope((ir) => ir.push(
+                    add(ir, zeroOffset, div(ir, pos, ir.int(-100)))
+                )),
+                ir.withScope((ir) => ir.push(ir.if(
+                    gte(ir, pos, ir.int(100)),
+                    ir.withScope(ir => ir.push(div(ir, pos, ir.int(100)))),
+                    ir.withScope(ir => ir.push(ir.int(0))),
+                    TYPES.int
+                ))),
+                TYPES.int
+            ))
+        }),
+        IRGraphWriter.handler('main', 'main', [], TYPES.tuple([TYPES.int, TYPES.int]), (ir) => {
+            const zeroes = ir.phi(TYPES.int)
+            ir.push(ir.phiResolve(zeroes, 0, ir.int(0)))
+            const position = ir.phi(TYPES.int)
+            ir.push(ir.phiResolve(position, 0, ir.int(50)))
+            const direction = ir.phi(TYPES.int)
+            ir.push(ir.phiResolve(direction, 0, ir.call('main', 'direction', [], TYPES.int)))
+            const zeroesCrossed = ir.phi(TYPES.int)
+            ir.push(ir.phiResolve(zeroesCrossed, 0, ir.int(0)))
+
+            ir.push(ir.while(ir.beforeWhile(),
+                ir.withScope((ir) => ir.push(direction)), ir.withScope((ir) => {
+                    const amount = ir.let(ir.call('main', 'number', [], TYPES.int))
+                    const next = ir.let(add(ir, position, mul(ir, amount, direction)))
+                    const crossed = ir.let(ir.call('main', 'from:zeroes crossed:', [position, next], TYPES.int))
+
+                    ir.push(ir.phiResolve(zeroesCrossed, 1, add(ir, zeroesCrossed, crossed)))
+                    const res = ir.let(rem(ir,
+                        add(ir, next, ir.int(100000)),
+                        ir.int(100),
+                    ))
+                    // ir.push(ir.call('native', 'log int:', [direction], TYPES.void))
+                    // ir.push(ir.call('native', 'log int:', [amount], TYPES.void))
+                    // ir.push(ir.call('native', 'log int:', [next], TYPES.void))
+                    // ir.push(ir.call('native', 'log int:', [crossed], TYPES.void))
+                    // ir.push(ir.call('native', 'log:', [ir.string('---')], TYPES.void))
+
+                    ir.push(ir.if(
+                        eq(ir, res, ir.int(0)),
+                        ir.withScope(() => {
+                            ir.push(ir.phiResolve(zeroes, 2, add(ir, zeroes, ir.int(1))))
+                            return undefined;
+                        }),
+                        ir.withScope(() => undefined),
+                        TYPES.void
+                    ))
+                    ir.push(ir.phiResolve(position, 1, res))
+                    ir.push(ir.phiResolve(direction, 1, ir.call('main', 'direction', [], TYPES.int)))
+                    return undefined
+                })))
+            ir.push(ir.tuple([zeroes, zeroesCrossed]))
+        })
+    ])
+
+    const test = `L68
+L30
+R48
+L5
+R60
+L55
+L1
+L99
+R14
+L82
+`
+    mod.$state.print()
+    mod.$state.write(`R1000\n`)
+    assert.deepEqual(mod.main(), [0, 10], 'R1000')
+    mod.$state.write(`L1000\n`)
+    assert.deepEqual(mod.main(), [0, 10], 'L1000')
+    mod.$state.write(`R50\n`)
+    assert.deepEqual(mod.main(), [1, 1], 'R50')
+    mod.$state.write(`L50\n`)
+    assert.deepEqual(mod.main(), [1, 1], 'L50')
+    mod.$state.write(test)
+    assert.deepEqual(mod.main(), [3, 6], 'test')
+    mod.$state.write(day1)
+    assert.deepEqual(mod.main(), [1172, 6932])
 })

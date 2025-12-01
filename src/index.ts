@@ -1,6 +1,6 @@
 import { parse } from "./parse.ts";
 import { type Module as ASTModule } from "./ast.ts"
-import { blocktype, instr, waferStringToJS, type Bytes, func, memarg, i32, locals, valtype, labelidx, memidx } from './wasm.ts';
+import { blocktype, instr, waferStringToJS, type Bytes, func, memarg, i32, locals, valtype, labelidx } from './wasm.ts';
 import { unknown } from "./error.ts";
 import { TYPES, type Type } from "./type.ts";
 import { ModuleAsm } from "./asm.ts";
@@ -8,7 +8,7 @@ import { ModuleCompiler } from "./sema.ts";
 import { type IRHandler } from "./ir.ts";
 
 export function compile(src: string | ASTModule | IRHandler[]): Record<string, any> {
-    const $state = {} as any
+    const $state = { inputBuffer: "" } as any
     const imports = getImports($state)
     const allLogBytes: Array<number | string>[] = []
     try {
@@ -41,6 +41,9 @@ export function compile(src: string | ASTModule | IRHandler[]): Record<string, a
             importTree(imports)
         )
         $state.instance = instance;
+        $state.write = (str: string) => {
+            $state.inputBuffer += str
+        }
 
         return { $state, ...instance.exports }
     } catch (e) {
@@ -237,6 +240,15 @@ function getImports($state: any) {
         {
             module: 'native', selector: 'log:', paramTypes: [TYPES.string], returnType: TYPES.void,
             fn: (ptr: number) => console.log(waferStringToJS($state.instance.exports.$memory, ptr))
+        },
+        {
+            module: 'native', selector: 'get char', paramTypes: [], returnType: TYPES.int,
+            fn: () => {
+                if ($state.inputBuffer.length === 0) return 0
+                const ch = $state.inputBuffer.charCodeAt(0)
+                $state.inputBuffer = $state.inputBuffer.slice(1)
+                return ch
+            }
         }
     ]
 }
