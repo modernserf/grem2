@@ -721,121 +721,65 @@ test('reflection (IR)', () => {
 })
 
 test('aoc 2025 day 1', () => {
-    const eq = (ir: IRGraphWriter, l: number, r: number) => ir.op('==:', [l, r], TYPES.bool, [instr.i32.eq]);
-    const lte = (ir: IRGraphWriter, l: number, r: number) => ir.op('<:', [l, r], TYPES.bool, [instr.i32.le_s]);
-    const gte = (ir: IRGraphWriter, l: number, r: number) => ir.op('>=:', [l, r], TYPES.bool, [instr.i32.ge_s]);
-    const add = (ir: IRGraphWriter, l: number, r: number) => ir.op('+:', [l, r], TYPES.int, [instr.i32.add]);
-    const sub = (ir: IRGraphWriter, l: number, r: number) => ir.op('-:', [l, r], TYPES.int, [instr.i32.sub]);
-    const mul = (ir: IRGraphWriter, l: number, r: number) => ir.op('*:', [l, r], TYPES.int, [instr.i32.mul]);
-    const rem = (ir: IRGraphWriter, l: number, r: number) => ir.op('rem:', [l, r], TYPES.int, [instr.i32.rem_s]);
-    const div = (ir: IRGraphWriter, l: number, r: number) => ir.op('/:', [l, r], TYPES.int, [instr.i32.div_s]);
+    const mod = compile(`
+        module main:
+        
+        on {direction} int:
+            let ch := native{get char}
+            let L := 76
+            let R := 82
+            if ch == L:
+                -1
+            else: if ch == R: 
+                1 
+            else: 
+                0 
+            end end
 
-    const mod = compile([
-        // L = -1, R = 1, eof = 0
-        IRGraphWriter.handler('main', 'direction', [], TYPES.int, (ir) => {
-            const ch = ir.let(ir.call('native', 'get char', [], TYPES.int))
-            const L = ir.int(76)
-            const R = ir.int(82)
-            ir.push(ir.if(
-                eq(ir, ch, L),
-                ir.withScope((ir) => ir.push(ir.int(-1))),
-                ir.withScope(ir => ir.push(ir.if(
-                    eq(ir, ch, R),
-                    ir.withScope((ir) => ir.push(ir.int(1))),
-                    ir.withScope((ir) => ir.push(ir.int(0))),
-                    TYPES.int,
-                ))),
-                TYPES.int
-            ))
-        }),
-        IRGraphWriter.handler('main', 'number with state:', [TYPES.int], TYPES.int, (ir) => {
-            const sum = ir.param(TYPES.int)
-            const digitOffset = ir.int(48)
-            const nl = ir.int(10)
-            const ch = ir.let(ir.call('native', 'get char', [], TYPES.int))
-            ir.push(ir.if(
-                eq(ir, ch, nl),
-                ir.withScope((ir) => ir.push(sum)),
-                ir.withScope((ir) => {
-                    const next = add(ir,
-                        mul(ir, sum, ir.int(10)),
-                        sub(ir, ch, digitOffset)
-                    )
-                    return ir.push(ir.call('main', 'number with state:', [next], TYPES.int))
-                }),
-                TYPES.int
-            ))
-        }),
-        IRGraphWriter.handler('main', 'number', [], TYPES.int, (ir) => {
-            ir.push(ir.call('main', 'number with state:', [ir.int(0)], TYPES.int))
-        }),
-        IRGraphWriter.handler('main', 'from:zeroes crossed:', [TYPES.int, TYPES.int], TYPES.int, (ir) => {
-            const before = ir.param(TYPES.int)
-            const pos = ir.param(TYPES.int)
-            const zeroOffset = ir.let(ir.if(
-                eq(ir, before, ir.int(0)),
-                ir.withScope((ir) => ir.push(ir.int(0))),
-                ir.withScope((ir) => ir.push(ir.int(1))),
-                TYPES.int
-            ));
+        on {number with state: sum int} int:
+            let offset := 48
+            let nl := 10
+            let ch := native{get char}
+            if ch == nl:
+                sum
+            else:
+                let next := (sum * 10) + (ch - offset)
+                main{number with state: next}
+            end
+        
+        on {number} int:
+            main{number with state: 0}
+        
+        on {from: before int zeroes crossed: pos int} int:
+            let _zero offset_ := if before == 0: 0 else: 1 end
+            if pos <= 0:
+                _zero offset_ + (pos / -100)
+            else: if pos >= 100:
+                pos / 100
+            else:
+                0
+            end end
+        
+        on {main} (int, int):
+            let zeroes := 0
+            let crossed := 0
+            let position := 50
+            let direction := main{direction}
 
-            ir.push(ir.if(
-                lte(ir, pos, ir.int(0)),
-                ir.withScope((ir) => ir.push(
-                    add(ir, zeroOffset, div(ir, pos, ir.int(-100)))
-                )),
-                ir.withScope((ir) => ir.push(ir.if(
-                    gte(ir, pos, ir.int(100)),
-                    ir.withScope(ir => ir.push(div(ir, pos, ir.int(100)))),
-                    ir.withScope(ir => ir.push(ir.int(0))),
-                    TYPES.int
-                ))),
-                TYPES.int
-            ))
-        }),
-        IRGraphWriter.handler('main', 'main', [], TYPES.tuple([TYPES.int, TYPES.int]), (ir) => {
-            const zeroes = ir.phi(TYPES.int)
-            ir.push(ir.phiResolve(zeroes, 0, ir.int(0)))
-            const position = ir.phi(TYPES.int)
-            ir.push(ir.phiResolve(position, 0, ir.int(50)))
-            const direction = ir.phi(TYPES.int)
-            ir.push(ir.phiResolve(direction, 0, ir.call('main', 'direction', [], TYPES.int)))
-            const zeroesCrossed = ir.phi(TYPES.int)
-            ir.push(ir.phiResolve(zeroesCrossed, 0, ir.int(0)))
+            while direction != 0:
+                let amount := main{number}
+                let next := position + (amount * direction)
+                crossed := crossed + main{from: position zeroes crossed: next}
+                position := (next + 10000){rem: 100}
+                if position == 0:
+                    zeroes := zeroes + 1
+                end
+                direction := main{direction}
+            end
 
-            ir.push(ir.while(ir.beforeWhile(),
-                ir.withScope((ir) => ir.push(direction)), ir.withScope((ir) => {
-                    const amount = ir.let(ir.call('main', 'number', [], TYPES.int))
-                    const next = ir.let(add(ir, position, mul(ir, amount, direction)))
-                    const crossed = ir.let(ir.call('main', 'from:zeroes crossed:', [position, next], TYPES.int))
-
-                    ir.push(ir.phiResolve(zeroesCrossed, 1, add(ir, zeroesCrossed, crossed)))
-                    const res = ir.let(rem(ir,
-                        add(ir, next, ir.int(100000)),
-                        ir.int(100),
-                    ))
-                    // ir.push(ir.call('native', 'log int:', [direction], TYPES.void))
-                    // ir.push(ir.call('native', 'log int:', [amount], TYPES.void))
-                    // ir.push(ir.call('native', 'log int:', [next], TYPES.void))
-                    // ir.push(ir.call('native', 'log int:', [crossed], TYPES.void))
-                    // ir.push(ir.call('native', 'log:', [ir.string('---')], TYPES.void))
-
-                    ir.push(ir.if(
-                        eq(ir, res, ir.int(0)),
-                        ir.withScope(() => {
-                            ir.push(ir.phiResolve(zeroes, 2, add(ir, zeroes, ir.int(1))))
-                            return undefined;
-                        }),
-                        ir.withScope(() => undefined),
-                        TYPES.void
-                    ))
-                    ir.push(ir.phiResolve(position, 1, res))
-                    ir.push(ir.phiResolve(direction, 1, ir.call('main', 'direction', [], TYPES.int)))
-                    return undefined
-                })))
-            ir.push(ir.tuple([zeroes, zeroesCrossed]))
-        })
-    ])
+            (zeroes, crossed)
+        end
+    `)
 
     const test = `L68
 L30
