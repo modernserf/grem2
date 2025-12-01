@@ -34,6 +34,29 @@ export function defineStruct(id: string, fields: { name: string, type: Type }[])
     return { type }
 }
 
+export function defineEnum(id: string, cases: { selector: string, fields: Type[] }[]) {
+    // enum is struct with tag field & fields for all cases
+    // enum Real: 
+    //      case {numerator: int denominator: int}
+    // 	    case {float: float}
+    // end
+    // {0: tag 1: numerator int 2: denominator int 3: float float}
+    // TODO: more compact memory layout when possible
+
+    const items: Type[] = [TYPES.int]
+    const fields = new Map<string, number[]>()
+    const tags = new Map(cases.map((c, i) => [c.selector, i]))
+    for (const c of cases) {
+        const baseIndex = items.length
+        fields.set(c.selector,
+            Array.from({ length: c.fields.length }).fill(0).map((_, i) => baseIndex + i))
+        items.push(...c.fields)
+    }
+
+    const type: Type = { tag: 'aggregate', id, items }
+    return { type, fields, tags }
+}
+
 export function valtypes(t: Type): number[] {
     switch (t.tag) {
         case 'primitive':
@@ -97,8 +120,10 @@ export function check(l: Type, r: Type) {
             if (l.tag !== r.tag || l.id !== r.id) expectedType_(l, r)
             return
         case "aggregate":
-            if (l.tag !== r.tag || l.id !== r.id || l.items.length !== r.items.length) expectedType_(l, r)
+            if (l.tag !== r.tag || l.id !== r.id) expectedType_(l, r)
+            // skip checking fields for named types, to support recursion
             if (!l.id) {
+                if (l.items.length !== r.items.length) expectedType_(l, r)
                 l.items.forEach((ll, i) => check(ll, r.items[i]))
             }
             return

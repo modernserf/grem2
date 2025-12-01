@@ -57,7 +57,7 @@ export class ModuleAsm {
     }
     codes: Bytes[] = [];
     stringData: number[] = []
-    STRING_BASE = 0
+    STRING_BASE = 4
     implsBase() {
         return this.STRING_BASE + this.stringData.length
     }

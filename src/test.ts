@@ -4,7 +4,7 @@ import './parse_test.ts';
 import './ir_test.ts'
 import { IRGraphWriter } from "./ir.ts";
 import { compile } from './index.ts';
-import { defineStruct, type Type, TYPES } from "./type.ts";
+import { defineEnum, defineStruct, sizeof, type Type, TYPES } from "./type.ts";
 import { instr } from "./wasm.ts";
 
 test('constants', () => {
@@ -610,4 +610,80 @@ test('array (IR)', () => {
 
     mod.$state.print()
     assert.deepEqual(mod.main(), [100, 100])
+})
+
+test('enums (IR)', () => {
+    let ptrExpr = TYPES.ref({ tag: 'aggregate', items: [], id: 'Expr' })
+    const Expr = defineEnum('Expr', [
+        { selector: 'number:', fields: [TYPES.int] },
+        { selector: 'add:to:', fields: [ptrExpr, ptrExpr] }
+    ])
+    ptrExpr = TYPES.ref(Expr.type)
+    const mod = compile([
+        IRGraphWriter.handler('Expr', 'number:', [TYPES.int], ptrExpr, (ir) => {
+            const value = ir.param(TYPES.int);
+            const expr = ir.let(ir.call('memory', 'malloc:', [ir.int(sizeof(Expr.type))], ptrExpr))
+            ir.push(ir.store(
+                ir.focus(expr, 0, TYPES.ref(TYPES.int)),
+                ir.int(Expr.tags.get('number:')!),
+            ))
+            ir.push(ir.store(
+                ir.focus(expr, Expr.fields.get('number:')![0], TYPES.ref(TYPES.int)),
+                value
+            ))
+            ir.push(expr)
+        }),
+        IRGraphWriter.handler('Expr', 'add:to:', [ptrExpr, ptrExpr], ptrExpr, (ir) => {
+            const l = ir.param(ptrExpr)
+            const r = ir.param(ptrExpr)
+            const expr = ir.let(ir.call('memory', 'malloc:', [ir.int(sizeof(Expr.type))], ptrExpr))
+            ir.push(ir.store(
+                ir.focus(expr, 0, TYPES.ref(TYPES.int)),
+                ir.int(Expr.tags.get('add:to:')!),
+            ))
+            ir.push(ir.store(
+                ir.focus(expr, Expr.fields.get('add:to:')![0], TYPES.ref(ptrExpr)),
+                l
+            ))
+            ir.push(ir.store(
+                ir.focus(expr, Expr.fields.get('add:to:')![1], TYPES.ref(ptrExpr)),
+                r
+            ))
+            ir.push(expr)
+        }),
+        IRGraphWriter.handler('Expr', 'eval', [ptrExpr], TYPES.int, (ir) => {
+            const expr = ir.param(ptrExpr)
+            const tag = ir.loadFocus(expr, 0, TYPES.int)
+            ir.push(ir.if(
+                ir.op('==:', [tag, ir.int(Expr.tags.get('number:')!)], TYPES.bool, [instr.i32.eq]),
+                ir.withScope((ir) => {
+                    return ir.push(ir.loadFocus(expr, Expr.fields.get('number:')![0], TYPES.int))
+                }),
+                ir.withScope((ir) => {
+                    const l = ir.loadFocus(expr, Expr.fields.get('add:to:')![0], ptrExpr)
+                    const r = ir.loadFocus(expr, Expr.fields.get('add:to:')![1], ptrExpr)
+                    return ir.push(ir.op('+:', [
+                        ir.call('Expr', 'eval', [l], TYPES.int),
+                        ir.call('Expr', 'eval', [r], TYPES.int),
+                    ], TYPES.int, [instr.i32.add]))
+                }),
+                TYPES.int,
+            ))
+        }),
+        IRGraphWriter.handler('main', 'main', [], TYPES.int, (ir) => {
+            const expr = ir.let(
+                ir.call('Expr', 'add:to:', [
+                    ir.call('Expr', 'add:to:', [
+                        ir.call('Expr', 'number:', [ir.int(10)], ptrExpr),
+                        ir.call('Expr', 'number:', [ir.int(20)], ptrExpr),
+                    ], ptrExpr),
+                    ir.call('Expr', 'number:', [ir.int(30)], ptrExpr),
+                ], ptrExpr)
+            )
+            ir.push(ir.call('Expr', 'eval', [expr], TYPES.int))
+        })
+    ])
+
+    mod.$state.print()
+    assert.deepEqual(mod.main(), 60)
 })
